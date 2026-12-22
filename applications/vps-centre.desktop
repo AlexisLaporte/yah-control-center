@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Sessions
+Comment=Centre des sessions Claude Code : la liste à gauche, la session à droite
+Exec=@DOSSIER@/bin/vps-centre
+Icon=system-users
+Categories=System;TerminalEmulator;
+StartupWMClass=vps-centre
+Actions=nouvelle;
+
+# GNOME ramène la fenêtre déjà ouverte au clic sur l'icône : une autre fenêtre (une par groupe)
+# s'ouvre par ce menu (clic droit sur l'icône) ou par un clic du milieu.
+[Desktop Action nouvelle]
+Name=Nouvelle fenêtre
+Exec=@DOSSIER@/bin/vps-centre

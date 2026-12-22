@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Veilleur du centre, côté poste : transmet à la fenêtre Sessions le nom des sessions que le serveur
+# demande à montrer (le mod yah, quand il ouvre une session tmux pour un rôle réveillé). Le serveur ne
+# fait qu'écrire des noms, un par ligne, dans ~/.local/state/kitty-vps/a-ouvrir ; il ne pilote jamais
+# kitty. Chaque nom est validé, puis écrit dans $XDG_RUNTIME_DIR/vps-centre-a-ouvrir : la liste du centre
+# ouvre la session sans l'afficher, car elle tient seule ses onglets.
+#
+# Lancé par chaque liste, en arrière-plan. UN SEUL par poste (verrou) : sinon chaque nom serait lu par
+# tous. Il s'arrête quand il n'y a plus de fenêtre Sessions.
+set -uo pipefail
+
+moi_dir=$(dirname "$(readlink -f "$0")")
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/vps-veilleur.lock"
+flock -n 9 || exit 0
+# Le verrou (fd 9) n'est pas passé aux enfants qui durent (ssh, sleep, donner) : « 9>&- ». Sinon
+# l'un d'eux le garderait après l'arrêt du veilleur, et le suivant ne démarrerait pas.
+
+serveur=$("$moi_dir/reglages.py" serveur.ssh) || exit 1
+A_OUVRIR_CENTRE=${XDG_RUNTIME_DIR:-/tmp}/vps-centre-a-ouvrir
+
+# Une fenêtre Sessions répond : une instance de kitty chacune, à l'adresse que sa liste a reçue d'elle.
+vivant() {
+  local p adresse
+  for p in $(pgrep -f -- '/vps-centre-liste [0-9]+$'); do
+    adresse=$(tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^KITTY_LISTEN_ON=//p')
+    [ -n "$adresse" ] && kitten @ --to "$adresse" ls >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+# Le presse-papiers ne porte pas un secret copié depuis un gestionnaire de mots de passe ; dans le doute
+# (types illisibles), il est tenu pour secret.
+sans_secret() {
+  local types
+  types=$(wl-paste --list-types 2>/dev/null) || return 1
+  ! grep -qix 'x-kde-passwordManagerHint' <<<"$types"
+}
+
+# Une session du serveur lit le presse-papiers (bin/presse-papiers) : on lui renvoie le texte
+# par le tube nommé qu'elle attend ; une notification le dit d'abord (heure, taille, pas le contenu).
+# ATTENTION : si le réglage l'autorise, toute session du serveur le lit ainsi, sans confirmation.
+# Le tube absent (demande expirée) : rien.
+donner() {
+  local id=$1 texte
+  [[ $id =~ ^[0-9]+-[0-9]+$ ]] || return 0
+  # Refusé tant que le réglage ne l'autorise pas ; relu à chaque demande.
+  [ "$("$moi_dir/reglages.py" presse_papiers.lu_par_le_serveur)" = oui ] || return 0
+  sans_secret || return 0
+  # Lu une fois, et la notification part avant le texte : rien ne sort du poste sans trace.
+  texte=$(wl-paste --no-newline --type text/plain 2>/dev/null && printf x) || texte=x
+  texte=${texte%x}
+  sans_secret || return 0  # il a pu changer pendant la lecture
+  notify-send -a "Sessions" -i edit-paste "$serveur lit ton presse-papiers" "$(date +%H:%M:%S), ${#texte} caractères" || return 0
+  printf %s "$texte" | ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$serveur" \
+    "t=\$HOME/.local/state/kitty-vps/pp-$id; [ -p \"\$t\" ] && cat > \"\$t\"" || return 0
+}
+
+montrer() {
+  [[ $1 =~ ^[A-Za-z0-9\ _-]+$ ]] || return 0
+  printf '%s\n' "$1" >>"$A_OUVRIR_CENTRE"
+}
+
+# Au branchement : ce qui attendait pendant la coupure est vidé d'abord, puis on suit.
+distant='f=$HOME/.local/state/kitty-vps/a-ouvrir; mkdir -p "${f%/*}"; touch "$f";
+  if [ -s "$f" ]; then mv "$f" "$f.lu" && cat "$f.lu" && rm -f "$f.lu"; touch "$f"; fi
+  exec tail -n0 -F "$f" 2>/dev/null'
+
+while vivant; do
+  coproc LIEN { exec 9>&-; exec ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes \
+      -o ServerAliveInterval=30 -o ServerAliveCountMax=4 "$serveur" "$distant"; }
+  exec 3<&"${LIEN[0]}"
+  while true; do
+    if IFS= read -r -t 15 nom <&3; then
+      case $nom in
+        ":presse-papiers "*) donner "${nom#:presse-papiers }" 9>&- & ;;
+        *) montrer "$nom" ;;
+      esac
+    elif [ $? -gt 128 ]; then
+      # rien depuis 15 s : plus de fenêtre Sessions, on coupe la connexion et on s'arrête
+      vivant || { kill "$LIEN_PID" 2>/dev/null; exit 0; }
+    else
+      break  # connexion perdue : on se rebranche
+    fi
+  done
+  exec 3<&-
+  sleep 10 9>&-
+done

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Le centre des sessions : une fenêtre kitty, la liste à gauche (bin/vps-centre-liste), une
+# session à droite, branchée en direct. Les autres sessions ouvertes ici restent branchées hors
+# de vue, à la même taille : revenir à l'une d'elles est instantané, sans rien demander au
+# serveur. Une fenêtre par groupe de travail, par exemple. Sans session, l'accueil est à droite.
+#
+# Usage : vps-centre                 la fenêtre
+#         vps-centre --accueil       (interne) la droite de l'onglet d'accueil
+#         vps-centre --attache NOM   (interne) la session tmux NOM du serveur, en direct
+set -euo pipefail
+moi=$(readlink -f "$0")
+ici=$(dirname "$moi")
+
+if [ "${1:-}" = --accueil ]; then
+  printf '\n  \e[2mChoisis une session dans la liste.\n\n  Une session déjà ouverte ici revient aussitôt :\n  elle garde sa connexion dans son onglet.\n\n  x dans la liste : fermer l’onglet (la session continue sur sa machine).\e[0m\n'
+  exec sleep infinity
+fi
+
+if [ "${1:-}" = --attache ]; then
+  nom=$2
+  [[ -n $nom && ${#nom} -le 100 && $nom != *[[:cntrl:]]* ]] || exit 2
+  printf -v cible '%q' "=$nom"
+  # La machine de rendu (nom yah de ce poste), dans l'environnement du client tmux du serveur : le mod y lit
+  # où la session est affichée (/proc/<client_pid>/environ).
+  rendu=$("$ici/reglages.py" ici)
+  serveur=$("$ici/reglages.py" serveur.ssh)
+  # Barre tmux cachée, souris active. La session finie, sa vue se ferme.
+  # Coupure (changement de Wi-Fi, veille) : vue en 30 s, premier essai après 2 s, puis toutes les 15 s.
+  attente=2
+  while true; do
+    code=0
+    debut=$SECONDS
+    TERM=xterm-256color ssh -t -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=20 \
+      -o ServerAliveInterval=10 -o ServerAliveCountMax=3 "$serveur" \
+      "YAH_RENDU=$rendu tmux attach -t $cible \\; set status off \\; set mouse on" || code=$?
+    printf '\e[?1000l\e[?1002l\e[?1003l\e[?1006l\e[?1015l\e[?1004l\e[?2004l\e[?1049l\e[?25h'
+    while read -r -t 0.1 -n 4096 _; do :; done
+    if [ "$code" -ne 255 ]; then
+      kitten @ close-window --self 2>/dev/null
+      exit 0
+    fi
+    [ $((SECONDS - debut)) -gt 30 ] && attente=2
+    printf '\n\e[2mConnexion au serveur perdue : rebranchement dans %s s (Entrée : tout de suite).\e[0m\n' "$attente"
+    read -r -t "$attente" _ || true
+    attente=15
+  done
+fi
+
+machine=$("$ici/reglages.py" serveur.machine)  # avant d'ouvrir : un réglage absent se dit ici
+id=$(date +%s%N | tail -c 10)
+session=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/vps-centre-XXXXXX.kitty")
+cat >"$session" <<EOF
+layout tall:bias=18;full_size=1
+launch --var centre=liste --title "Sessions" $ici/vps-centre-liste $id
+launch --var centre=terminal --var centre_session=accueil $moi --accueil
+focus
+EOF
+# Son propre dossier de configuration (couleurs, raccourcis). bin/vps-veilleur retrouve les fenêtres
+# par leur classe.
+# Contrôle à distance par la seule socket (KITTY_LISTEN_ON) : sinon une séquence affichée par une session
+# du serveur pourrait piloter kitty, donc lancer un programme sur ce poste.
+# Maj+↑ / Maj+↓, où que soit le focus : la session précédente ou suivante de la liste ;
+# Ctrl+Tab / Ctrl+Maj+Tab : la session « à voir » suivante ou précédente (un tour fini depuis la
+# dernière vue) ; Ctrl+Maj+↑ / Ctrl+Maj+↓ y montent ou descendent le rôle dans son projet ;
+# Ctrl+Maj+T, comme dans kitty, ouvre un nouvel onglet (une session Claude) dans le projet de la ligne ; Ctrl+Maj+F
+# « aller sur » une session en tapant son nom (à la place de move_window_forward, qui
+# intervertirait la liste et la session ; « ; » sépare les actions de combine, « : » couperait
+# var:centre=liste). Dans l'action,
+# Ctrl+Maj+S : le focus sur la liste. « \\x1b » : kitty la découpe comme un shell, qui mange une barre oblique. Les onglets cachés
+# (où attendent les sessions hors de vue) prennent la même disposition, donc la même taille.
+KITTY_CONFIG_DIRECTORY="$ici/../kitty" setsid -f kitty --class vps-centre --title "Sessions $machine" \
+  --config "$ici/../kitty/kitty.conf" \
+  -o 'enabled_layouts=tall:bias=18;full_size=1' -o tab_bar_min_tabs=1000 \
+  -o allow_remote_control=socket-only \
+  -o "map ctrl+v launch --type=background --allow-remote-control '$ici/vps-coller'" \
+  -o 'map shift+up remote_control send-text --match var:centre=liste \\x1b[1;2A' \
+  -o 'map shift+down remote_control send-text --match var:centre=liste \\x1b[1;2B' \
+  -o 'map ctrl+shift+up remote_control send-text --match var:centre=liste \\x10' \
+  -o 'map ctrl+shift+down remote_control send-text --match var:centre=liste \\x0e' \
+  -o 'map ctrl+shift+t remote_control send-text --match var:centre=liste \\x14' \
+  -o 'map ctrl+tab remote_control send-text --match var:centre=liste \\x0b' \
+  -o 'map ctrl+shift+tab remote_control send-text --match var:centre=liste \\x0c' \
+  -o 'map ctrl+shift+s remote_control focus-window --match var:centre=liste' \
+  -o "map f1 launch --type=background '$ici/vps-raccourcis'" \
+  -o 'map ctrl+shift+m remote_control send-text --match var:centre=liste \\x07' \
+  -o 'map ctrl+shift+f combine ; remote_control focus-window --match var:centre=liste ; remote_control send-text --match var:centre=liste \\x06' \
+  --session "$session" >/dev/null 2>&1
+(sleep 10; rm -f "$session") >/dev/null 2>&1 &

@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Les raccourcis du centre des sessions, dans leur propre fenêtre : F1 partout dans le centre, ? ou un
+clic sur « ? aide » dans la liste. Une touche ou un clic la ferme.
+
+Usage : vps-raccourcis            ouvre la fenêtre
+        vps-raccourcis --page     (interne) son contenu
+        vps-raccourcis --texte    le contenu, dans le terminal
+Un raccourci ajouté dans bin/vps-centre ou bin/vps-centre-liste s'ajoute ici."""
+import os
+import subprocess
+import sys
+import termios
+import tty
+
+ORANGE, BLEU, GRIS, ROUGE = "38;5;214", "38;5;75", "38;5;242", "38;5;209"
+PARTOUT = [
+    ("Ctrl+Tab", "session qui t'attend, suivante"),
+    ("Ctrl+Maj+Tab", "session qui t'attend, précédente"),
+    ("Maj+↑  Maj+↓", "session précédente, suivante"),
+    ("Ctrl+Maj+F", "aller à une session par son nom"),
+    ("Ctrl+Maj+M", "masquer la session affichée, ou la démasquer"),
+    ("Ctrl+Maj+T", "nouvelle session dans le projet"),
+    ("Ctrl+Maj+↑  ↓", "monter, descendre le rôle dans son projet"),
+    ("Ctrl+Maj+S", "aller à la liste"),
+    ("Ctrl+V", "coller, images comprises"),
+    ("F1", "cette aide"),
+]
+LISTE = [
+    ("↑  ↓", "choisir une ligne (aussi k et j)"),
+    ("Entrée, clic", "ouvrir la session ; mettre le projet en avant"),
+    ("Espace", "plier ou déplier le projet"),
+    ("m, clic droit", "menu de la ligne"),
+    ("h", "masquer ou démasquer la session"),
+    ("n", "nouvelle session dans le projet"),
+    ("x", "fermer la vue (la session continue)"),
+    ("/", "chercher une session par son nom"),
+    ("?", "cette aide"),
+]
+SIGNES = [
+    ("●", ORANGE, "t'attend"), ("●", BLEU, "au travail"), ("●", GRIS, "rien de neuf"),
+    ("▸", "0", "affichée"), ("▹", "0", "ouverte ici, hors de vue"), ("↺", "0", "à reprendre"),
+    ("+2", ROUGE, "tâche à faire d'abord, et deux autres"),
+]
+
+
+def lignes():
+    r = [""]
+    for titre, touches in (("Partout dans la fenêtre", PARTOUT), ("Dans la liste (clique dedans d'abord)", LISTE)):
+        r += [f"  \x1b[1m{titre}\x1b[0m", ""]
+        r += [f"    \x1b[{BLEU}m{touche:<16}\x1b[0m{effet}" for touche, effet in touches] + [""]
+    r += ["  \x1b[1mLes signes\x1b[0m", ""]
+    r += [f"    \x1b[{couleur}m{signe:<2}\x1b[0m{'':<14}{sens}" for signe, couleur, sens in SIGNES]
+    return r + ["", "  \x1b[2mUne touche ferme cette fenêtre.\x1b[0m"]
+
+
+def page():
+    sys.stdout.write("\x1b[?25l\x1b[?1000h\x1b[2J\x1b[H" + "\r\n".join(lignes()))
+    sys.stdout.flush()
+    entree = sys.stdin.fileno()
+    avant = termios.tcgetattr(entree)
+    try:
+        tty.setraw(entree)
+        os.read(entree, 64)
+    finally:
+        termios.tcsetattr(entree, termios.TCSANOW, avant)
+
+
+def ouvrir():
+    # Un kitty à part : ni la liste ni les vues du centre ne le voient.
+    env = {k: v for k, v in os.environ.items() if k not in ("KITTY_LISTEN_ON", "KITTY_WINDOW_ID", "KITTY_PID")}
+    subprocess.Popen(
+        ["kitty", "--class", "vps-raccourcis", "--title", "Raccourcis du centre",
+         "-o", "remember_window_size=no", "-o", "initial_window_width=68c",
+         "-o", f"initial_window_height={len(lignes()) + 1}c", "-o", "tab_bar_min_tabs=2",
+         os.path.realpath(__file__), "--page"],
+        env=env, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    voulu = sys.argv[1:]
+    if voulu == ["--page"]:
+        page()
+    elif voulu == ["--texte"]:
+        print("\n".join(lignes()))
+    elif not voulu:
+        ouvrir()
+    else:
+        sys.exit(__doc__)

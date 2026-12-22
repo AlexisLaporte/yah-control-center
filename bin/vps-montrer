@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Sur le serveur : demande au poste de montrer ces sessions tmux. À donner au mod par
+# YAH_ON_OPEN ; il est lancé avec leurs noms. Il les ajoute à la file que lit bin/vps-veilleur.
+set -euo pipefail
+file="${XDG_STATE_HOME:-$HOME/.local/state}/kitty-vps/a-ouvrir"
+[ $# -gt 0 ] || { echo "usage : vps-montrer <session tmux>…" >&2; exit 2; }
+for nom in "$@"; do
+  [[ $nom =~ ^[A-Za-z0-9][A-Za-z0-9\ _-]*$ ]] || { echo "vps-montrer : nom refusé : $nom" >&2; exit 1; }
+done
+mkdir -p "${file%/*}"
+printf '%s\n' "$@" >> "$file"

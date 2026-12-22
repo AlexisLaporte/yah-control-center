@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Ctrl+V dans le centre. Claude Code, sur le serveur, lit le presse-papiers du serveur, qui n'en a pas :
+# coller une image n'y donnait rien. Si le presse-papiers du poste porte une image, elle part sur le
+# serveur par ssh (~/.cache/presse-papiers/) et son chemin est tapé dans la session, que Claude Code lit
+# comme une image jointe. Sinon, ctrl+v passe tel quel.
+# Lancé par kitty (map ctrl+v posé par bin/vps-centre), en arrière-plan, avec le contrôle à distance.
+set -euo pipefail
+serveur=$("$(dirname "$(readlink -f "$0")")/reglages.py" serveur.ssh)
+
+# Le centre montre aussi des sessions du poste : l'image ne part que si la fenêtre active est connectée au
+# serveur (ssh au premier plan) ; sinon ctrl+v passe tel quel, et le Claude Code du poste la lit lui-même.
+# La fenêtre est retenue par son numéro : changer de fenêtre pendant l'envoi ne détourne pas le collage.
+read -r id distante < <(kitten @ ls --match state:focused | python3 -c '
+import json, os, sys
+w = next(w for o in json.load(sys.stdin) for t in o["tabs"] for w in t["windows"])
+print(w["id"], any(os.path.basename(p["cmdline"][0]) == "ssh" for p in w["foreground_processes"] if p["cmdline"]))')
+[[ $id =~ ^[0-9]+$ ]] || exit 1
+fenetre=(--match "id:$id")
+[ "$distante" = True ] || exec kitten @ send-key "${fenetre[@]}" ctrl+v
+types=$(wl-paste --list-types 2>/dev/null || true)
+case "$types" in
+  *image/png*)  mime=image/png;  ext=png ;;
+  *image/jpeg*) mime=image/jpeg; ext=jpg ;;
+  *) exec kitten @ send-key "${fenetre[@]}" ctrl+v ;;
+esac
+
+nom="clip-$(date +%Y%m%d-%H%M%S)-$RANDOM.$ext"
+# Le chemin revient du serveur : rien ne suppose où est le dossier personnel là-bas. Les images collées il y a
+# plus de 7 jours partent au passage.
+chemin=$(wl-paste --type "$mime" | ssh "$serveur" "umask 077; d=\$HOME/.cache/presse-papiers; mkdir -p \"\$d\" && cat > \"\$d/$nom\" && find \"\$d\" -maxdepth 1 -type f -name 'clip-*' -mmin +10080 -delete && echo \"\$d/$nom\"") \
+  || { notify-send -a "Sessions" "Image non envoyée" "ssh $serveur a échoué" 2>/dev/null; exit 1; }
+# La réponse du serveur est tapée dans un terminal : seulement le chemin attendu, rien d'autre.
+[[ $chemin =~ ^/[A-Za-z0-9_./-]+/\.cache/presse-papiers/"$nom"$ ]] || {
+  notify-send -a "Sessions" "Image non collée" "réponse inattendue du serveur" 2>/dev/null; exit 1; }
+# Envoyé comme un collage (bracketed paste) : Claude Code reconnaît un chemin d'image collé
+# et en fait une pièce jointe « [Image #N] » ; tmux transmet le collage s'il est encadré.
+printf %s "$chemin" | kitten @ send-text "${fenetre[@]}" --bracketed-paste=auto --stdin

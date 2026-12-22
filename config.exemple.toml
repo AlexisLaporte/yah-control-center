@@ -1,0 +1,22 @@
+# À copier dans ~/.config/yah-control-center/config.toml.
+
+[serveur]
+# La machine dont le centre affiche les sessions tmux : son nom dans yah, et son nom pour ssh.
+machine = "serveur"
+ssh = "serveur"
+
+[commandes]
+# Ce qui ouvre une session, sur le serveur comme sur ce poste.
+claude = "claude"
+# bin/sessions du mod yah, au même chemin sur les deux machines : sert à « Couper ».
+sessions = "~/yah-client/bin/sessions"
+# Facultatif : claude-helper, au même chemin sur les deux machines. Sans lui, pas de « Redémarrer ».
+# relancer = "~/claude-helper/bin/claude-helper"
+
+[liste]
+# Secondes d'affichage avant qu'une session compte pour lue. Pris en compte aussitôt, sans rien rouvrir.
+lue_apres = 2
+
+[presse_papiers]
+# true : tout programme de ton compte, sur le serveur, peut lire le texte du presse-papiers de ce poste.
+lu_par_le_serveur = false

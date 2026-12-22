@@ -1,0 +1,1872 @@
+#!/usr/bin/env python3
+"""La liste à gauche du centre des sessions (bin/vps-centre) : l'équipe telle que yah la
+présente (GET /team), par projet, avec pour chaque rôle sa machine et son état. yah est la seule
+source : ce qui tourne où, comment rejoindre chaque session, la dernière session fermée de chaque
+rôle, tout est publié par le mod de chaque machine.
+
+Une seule liste par fenêtre ; à sa droite, la session affichée. Un clic (ou Entrée) sur une session :
+- dans tmux sur le serveur : elle passe à droite, aussitôt si elle est déjà ouverte ici (elle attendait,
+  branchée, hors de vue) ; à la première fois, sa connexion s'ouvre, et elle la garde ;
+- dans une fenêtre kitty de ce poste, hors du centre : cette fenêtre est signalée ;
+- rôle fermé (↺) : il est repris sur sa conversation et sa machine, à droite de la liste ; clic droit :
+  une nouvelle session le prend sur l'autre machine, sans la conversation ;
+- rôle fermé sans session à reprendre : un menu demande où l'ouvrir (le serveur ou ce poste), puis une
+  nouvelle session le prend.
+Les états suivent le modèle de yah : une session est ouverte (au travail, t'attend,
+au repos) ou coupée (reprenable, sa conversation gardée) ; un rôle est actif ou archivé. Une session
+ouverte peut être masquée (clic droit) : grisée, sortie du roulement Maj+↑↓, rangée sous les visibles
+et au-dessus des fermées ; un clic y va quand même. Dans un projet : ouvertes visibles, ouvertes
+masquées, fermées, chacune dans l'ordre des rôles.
+Entrée ou clic sur le nom d'un projet : la fenêtre se focalise sur lui (en haut, déplié, les autres
+repliés), sans rien ouvrir ; s'il l'est déjà, il se plie ou se déplie. Clic droit : « Ouvrir toutes
+ses sessions ici » (chacune de ses sessions ouvertes sur le serveur s'ouvre ici, et le projet passe en haut de la
+fenêtre, les autres repliés dessous), « Suivre dans cette fenêtre » (en haut, compté),
+« Ne plus suivre dans la fenêtre » (vues fermées, sessions intactes, plus compté).
+« + nouvel onglet », en bas de chaque projet : Claude dans le dossier du projet, sur le serveur (clic
+droit : sur ce poste ; raccourci Ctrl+Maj+T, ou n).
+Espace, ou clic sur sa flèche, le replie ou le déplie (ceux qui ont une session ouverte sont dépliés).
+
+La liste garde dans $XDG_RUNTIME_DIR, propre à la fenêtre, sa dernière lecture de yah et ce
+que la personne a choisi (ligne, plis, vue) : elle se relance d'elle-même quand son fichier change, sans
+rien perdre.
+
+Touches : ↑ ↓ (j k) choisir, Entrée ou clic, Espace plier, Maj+↑ Maj+↓ session précédente ou
+suivante (aussi depuis la droite), Ctrl+Maj+↑ Ctrl+Maj+↓ (ou Ctrl+P Ctrl+N) monter ou descendre le
+rôle dans son projet (ordre gardé dans yah, le même sur /equipe), clic droit ou m le menu de la
+ligne, x fermer la vue affichée (la session continue), ? les raccourcis (bin/vps-raccourcis ; aussi F1), n nouvelle session Claude sur le serveur (dans le
+projet de la ligne ; aussi Ctrl+Maj+T). ▸ la session affichée,
+▹ une session ouverte ici, hors de vue.
+"""
+import curses
+import fcntl
+import json
+import os
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import reglages
+
+ID = sys.argv[1]
+if not re.fullmatch(r"[0-9]+", ID):
+    sys.exit("vps-centre-liste : identifiant invalide")
+LISTE = os.environ.get("KITTY_WINDOW_ID") or sys.exit("vps-centre-liste : hors de kitty")  # sa fenêtre kitty
+# Le dossier d'exécution de l'utilisateur (0700) : les fichiers partagés entre les listes et la
+# connexion ssh maîtresse n'ont rien à faire dans /tmp, où d'autres comptes écrivent.
+RUN = os.environ.get("XDG_RUNTIME_DIR") or sys.exit("vps-centre-liste : XDG_RUNTIME_DIR absent")
+PARTAGE = os.path.join(RUN, f"vps-centre-{ID}.team.json")  # dernière lecture de yah et onglets
+CHOIX = os.path.join(RUN, f"vps-centre-{ID}.choix.json")  # ligne choisie, groupes repliés
+
+ETAT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "vps-centre")
+# Ce que chaque fenêtre a choisi (projets en haut, plis), gardé après sa fermeture : une fenêtre
+# rouverte reprend celui de la dernière fenêtre fermée (rouverte après un plantage, elle avait
+# tout oublié). JOURNAL : les plantages de la liste.
+FENETRES = os.path.join(ETAT, "fenetres")
+JOURNAL = os.path.join(ETAT, "plantages.log")
+
+CONF = reglages.client_yah()
+ICI = CONF["machine"]  # la machine de ce poste, telle que yah la nomme
+TERMINAL = reglages.lire("serveur.machine")  # la machine que montre le terminal de droite
+SSH = {TERMINAL: reglages.lire("serveur.ssh")}  # machine -> alias ssh, pour les gestes à distance
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+equipe = {"groupes": [], "seules": [], "machines": [], "erreur": "", "onglets": {}}
+verrou = threading.Lock()
+replie = {}  # groupe -> True/False, choisi par la personne ; absent : déplié s'il a une session ouverte
+fermes = {}  # groupe -> True quand la personne a déplié ses rôles fermés
+vue = {"projets": []}  # les projets en haut de cette fenêtre, dépliés ; les autres repliés dessous
+choisie = {"cle": "", "vu": 0.0}  # la ligne choisie (sa clé), et la date du fichier CHOIX déjà lu
+message = {"texte": "", "jusqua": 0}
+
+
+# ---- yah -------------------------------------------------------------------------------------
+
+def ecrire(chemin, donnees):
+    tmp = f"{chemin}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(donnees, f)
+    os.replace(tmp, chemin)
+
+
+# Un sous-processus ne touche jamais au terminal de la liste : sans entrée, et hors de son terminal de
+# contrôle (kitten ouvre /dev/tty sinon, et le rendait en mode normal en sortant : la liste n'affichait
+# plus que les touches tapées, « ^R »).
+DETACHE = {"stdin": subprocess.DEVNULL, "start_new_session": True}
+
+
+def kitty(*args):
+    return subprocess.run(["kitten", "@", *args], capture_output=True, **DETACHE, text=True, timeout=10)
+
+
+def disposition():
+    """Les fenêtres du centre. Une seule liste ; à sa droite, la session affichée ; chaque autre session
+    ouverte ici attend, connectée, dans un onglet caché (son garage), derrière une cale de la largeur
+    de la liste : elle garde sa taille, rien n'est redessiné quand elle revient. Rend {"centre": id de l'onglet de la liste, "affichee": (nom, id de
+    fenêtre) ou None, "sessions": {nom: id de fenêtre}, "garages": {nom: id d'onglet}, "vides": [id
+    d'onglet des garages sans session], "devant": la fenêtre du centre a le focus du bureau}."""
+    r = kitty("ls")
+    if r.returncode != 0:
+        raise OSError("kitty : " + (r.stderr.strip() or "ls impossible")[:40])
+    d = {"centre": None, "affichee": None, "sessions": {}, "garages": {}, "vides": [], "devant": False}
+    for o in json.loads(r.stdout):
+        for t in o["tabs"]:
+            ws = t["windows"]
+            noms = [(w["user_vars"]["centre_session"], w["id"]) for w in ws if "centre_session" in w["user_vars"]]
+            d["sessions"].update(noms)
+            if any(str(w["id"]) == LISTE for w in ws):
+                d["centre"] = t["id"]
+                d["devant"] = o["is_focused"]
+                d["affichee"] = noms[0] if noms else None
+            elif noms:
+                d["garages"].update((n, t["id"]) for n, _ in noms)
+            elif any(w["user_vars"].get("centre") == "cale" for w in ws):
+                d["vides"].append(t["id"])
+    return d
+
+
+ACCUEIL = [os.path.join(os.path.dirname(os.path.realpath(__file__)), "vps-centre"), "--accueil"]
+verrou_kitty = threading.Lock()
+
+
+def afficher(nom, commande=None, cwd=None):
+    """La session nom passe à droite de la liste : celle qui y était part dans un garage vide (créé au
+    besoin) ; nom revient du sien, ou s'ouvre avec commande. Puis le focus sur elle."""
+    with verrou_kitty:
+        d = disposition()
+        if d["affichee"] and d["affichee"][0] == nom:
+            kitty("focus-window", "--match", f"id:{d['affichee'][1]}")
+            return
+        if nom not in d["sessions"] and commande is None:
+            dire(f"{nom} : rien à ouvrir")
+            return
+        if d["affichee"]:
+            if d["vides"]:
+                garage = f"id:{d['vides'].pop()}"
+            else:
+                r = kitty("launch", "--type=tab", "--keep-focus", "--var", "centre=cale", "sleep", "infinity")
+                if r.returncode != 0:
+                    dire(f"kitty : {r.stderr.strip()[:60] or 'garage impossible'}")
+                    return
+                garage = f"window_id:{r.stdout.strip()}"
+            kitty("detach-window", "--match", f"id:{d['affichee'][1]}", "--target-tab", garage)
+        if nom in d["sessions"]:
+            w = d["sessions"][nom]
+            kitty("detach-window", "--match", f"id:{w}", "--target-tab", f"id:{d['centre']}")
+            if nom in d["garages"]:
+                d["vides"].append(d["garages"][nom])
+        else:
+            r = kitty("launch", "--match", f"window_id:{LISTE}", "--type=window", "--var", "centre=terminal",
+                      "--var", f"centre_session={nom}", *(["--cwd", cwd] if cwd else []), *commande)
+            if r.returncode != 0:
+                dire(f"kitty : {r.stderr.strip()[:60] or 'terminal impossible'}")
+                return
+            w = int(r.stdout.strip())
+        kitty("focus-window", "--match", f"id:{w}")
+        for t in d["vides"][1:]:  # un garage vide d'avance suffit
+            kitty("close-tab", "--match", f"id:{t}")
+        with verrou:
+            equipe["onglets"] = dict(equipe["onglets"], **{nom: w})
+            equipe["affichee"] = nom
+    threading.Thread(target=relire, daemon=True).start()
+
+
+def garer(nom, commande):
+    """La session nom s'ouvre directement dans un garage, sans passer à droite de la liste : ouvrir un
+    projet n'affiche ainsi que sa première session, sans un éclair par session."""
+    with verrou_kitty:
+        d = disposition()
+        if nom in d["sessions"]:
+            return True
+        if d["vides"]:
+            r = kitty("ls", "--match-tab", f"id:{d['vides'][0]}")
+            cale = json.loads(r.stdout)[0]["tabs"][0]["windows"][0]["id"] if r.returncode == 0 else None
+        else:
+            r = kitty("launch", "--type=tab", "--keep-focus", "--var", "centre=cale", "sleep", "infinity")
+            cale = r.stdout.strip() if r.returncode == 0 else None
+        if cale is None:
+            dire(f"kitty : {r.stderr.strip()[:60] or 'garage impossible'}")
+            return False
+        r = kitty("launch", "--match", f"window_id:{cale}", "--type=window", "--keep-focus",
+                  "--var", "centre=terminal", "--var", f"centre_session={nom}", *commande)
+        if r.returncode != 0:
+            dire(f"kitty : {r.stderr.strip()[:60] or 'terminal impossible'}")
+            return False
+        with verrou:
+            equipe["onglets"] = dict(equipe["onglets"], **{nom: int(r.stdout.strip())})
+        return True
+
+
+def fermer(nom):
+    """Ferme la vue de la session nom (sa connexion ; la session continue sur sa machine)."""
+    with verrou:
+        w = equipe["onglets"].get(nom)
+    if w is not None and nom != "accueil":
+        kitty("close-window", "--match", f"id:{w}")
+        threading.Thread(target=relire, daemon=True).start()
+
+
+class SansRedirection(urllib.request.HTTPRedirectHandler):
+    """urllib suivrait une redirection en renvoyant le jeton et le secret à sa cible : elle devient une erreur HTTP."""
+    def redirect_request(self, *_):
+        return None
+
+
+YAH = urllib.request.build_opener(SansRedirection)
+
+
+def requete(chemin, **kw):
+    entetes = kw.setdefault("headers", {})
+    entetes.update({"Authorization": "Bearer " + CONF["token"], "User-Agent": "yah-scripts"})
+    if CONF.get("accessId"):  # yah derrière Cloudflare Access
+        entetes.update({"CF-Access-Client-Id": CONF["accessId"], "CF-Access-Client-Secret": CONF["accessSecret"]})
+    return urllib.request.Request(CONF["url"].rstrip("/") + chemin, **kw)
+
+
+RIEN = {"open": 0, "blocking": 0}  # une session sans rôle n'attend rien de la personne
+
+
+def attente(r):
+    """Ce que le rôle attend de la personne : {open, blocking}, deux nombres. Le seul endroit qui connaît la forme
+    de /team : une forme inconnue lève ici, et relire garde la dernière équipe lue en disant l'erreur."""
+    return {k: r["waitsPerson"][k] for k in ("open", "blocking")}
+
+
+def relire():
+    """Lit yah et les onglets, et l'écrit pour toutes les listes de la fenêtre."""
+    req = requete("/team")
+    try:
+        with YAH.open(req, timeout=15) as r:
+            d = json.load(r)
+        for role in (x for g in d["groups"] for x in g["roles"]):
+            role["attend"] = attente(role)
+            role["urgent"]["count"], role["urgent"]["first"]  # absents : la forme a changé, erreur dite ici
+        k = disposition()
+        vu = {"groupes": d["groups"], "seules": d["alone"]["open"], "machines": d["machines"], "erreur": "",
+              "onglets": {n: w for n, w in k["sessions"].items() if n != "accueil"},
+              "affichee": k["affichee"][0] if k["affichee"] else None, "devant": k["devant"]}
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired, urllib.error.URLError) as e:
+        with verrou:
+            vu = dict(equipe, erreur="yah : " + str(e)[:40])
+    ecrire(PARTAGE, vu)
+    if "affichee" in vu and vu["affichee"] is None:
+        # La session affichée s'est fermée : l'accueil revient à droite de la liste.
+        afficher("accueil", ACCUEIL)
+
+
+def lire_yah():
+    """Une seule liste de la fenêtre relit yah toutes les 3 s (verrou) ; toutes reprennent sa lecture."""
+    verrou_fichier = open(PARTAGE + ".verrou", "a")
+    vu = 0.0
+    while True:
+        try:
+            date = os.stat(PARTAGE).st_mtime
+        except FileNotFoundError:
+            date = 0.0
+        if time.time() - date >= 3:
+            try:
+                fcntl.flock(verrou_fichier, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                try:
+                    if not os.path.exists(PARTAGE) or time.time() - os.stat(PARTAGE).st_mtime >= 3:
+                        relire()
+                finally:
+                    fcntl.flock(verrou_fichier, fcntl.LOCK_UN)
+        try:
+            date = os.stat(PARTAGE).st_mtime
+            if date != vu:
+                with open(PARTAGE) as f:
+                    d = json.load(f)
+                with verrou:
+                    equipe.update(d)
+                vu = date
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.3)
+
+
+def garder_choix():
+    """Ce que la personne a choisi, pour les listes des autres onglets, et pour une fenêtre rouverte."""
+    d = {"cle": choisie["cle"], "replie": replie, "fermes": fermes, "vue": vue}
+    ecrire(CHOIX, d)
+    choisie["vu"] = os.stat(CHOIX).st_mtime
+    os.makedirs(FENETRES, exist_ok=True)
+    ecrire(os.path.join(FENETRES, f"{ID}.json"), d)
+
+
+def listes():
+    """[(identifiant, adresse kitty)] des listes qui tournent sur ce poste, une par fenêtre du centre."""
+    trouvees = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = f.read().decode(errors="replace").split("\0")
+            rang = next((i for i, a in enumerate(args[:-1]) if a.endswith("vps-centre-liste")), None)
+            if rang is None:
+                continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                env = dict(v.split("=", 1) for v in f.read().decode(errors="replace").split("\0") if "=" in v)
+        except OSError:
+            continue
+        trouvees.append((args[rang + 1], env.get("KITTY_LISTEN_ON")))
+    return trouvees
+
+
+def heriter_choix():
+    """Une fenêtre neuve reprend le choix de la dernière fenêtre fermée (celle dont aucune liste ne
+    tourne plus), qui n'est ensuite plus proposée à une autre ; les choix de plus de 30 jours partent."""
+    if os.path.exists(CHOIX) or not os.path.isdir(FENETRES):
+        return
+    vivantes = {i for i, _ in listes()}
+    anciennes = []
+    for nom in os.listdir(FENETRES):
+        chemin = os.path.join(FENETRES, nom)
+        if time.time() - os.path.getmtime(chemin) > 30 * 86400:
+            os.remove(chemin)
+        elif nom.removesuffix(".json") not in vivantes | {ID}:
+            anciennes.append(chemin)
+    if anciennes:
+        derniere = max(anciennes, key=os.path.getmtime)
+        # Copie puis effacement : FENETRES (~/.local/state) et CHOIX ($XDG_RUNTIME_DIR) ne sont
+        # pas sur le même disque, os.replace y échoue.
+        with open(derniere) as f:
+            contenu = f.read()
+        with open(CHOIX + ".tmp", "w") as f:
+            f.write(contenu)
+        os.replace(CHOIX + ".tmp", CHOIX)
+        os.remove(derniere)
+
+
+def reprendre_choix():
+    """Le choix fait dans un autre onglet, s'il a changé ; rend True si oui."""
+    try:
+        date = os.stat(CHOIX).st_mtime
+        if date == choisie["vu"]:
+            return False
+        with open(CHOIX) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return False
+    choisie["vu"] = date
+    choisie["cle"] = d.get("cle", "")
+    replie.clear()
+    replie.update(d.get("replie", {}))
+    fermes.clear()
+    fermes.update(d.get("fermes", {}))
+    vue.update(d.get("vue", {}))
+    return True
+
+
+# ---- les gestes ------------------------------------------------------------------------------
+
+def dire(texte):
+    message["texte"], message["jusqua"] = texte, time.time() + 6
+
+
+MAITRE = os.path.join(RUN, "vps-centre-ssh-%r@%h:%p")
+
+
+def distant(machine, script):
+    """Lance un script shell sur une machine par ssh ; rend sa sortie, ou None s'il a échoué."""
+    # Une connexion maîtresse, ouverte au lancement et gardée 4 h : chaque geste évite la poignée de main par le
+    # tunnel Cloudflare (environ 1 s), et ne coûte plus qu'un aller-retour.
+    r = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                        "-o", "ControlMaster=auto", "-o", f"ControlPath={MAITRE}", "-o", "ControlPersist=4h",
+                        SSH[machine], script],
+                       capture_output=True, **DETACHE, text=True, timeout=30)
+    if r.returncode != 0:
+        dire(f"{machine} : {(r.stderr or r.stdout).strip()[:60] or 'échec'}")
+        return None
+    return r.stdout
+
+
+def attache(nom):
+    return [os.path.join(os.path.dirname(os.path.realpath(__file__)), "vps-centre"), "--attache", nom]
+
+
+def ouvrir(nom):
+    """La session tmux nom du serveur à droite de la liste : de son garage, ou branchée à la première fois."""
+    afficher(nom, attache(nom))
+
+
+def onglet(nom, commande, cwd=None):
+    """Une session nouvelle de ce poste, commande lancée dans cwd, à droite de la liste."""
+    afficher(nom, commande, cwd)
+
+
+def nom_tmux(nom):
+    plain = "".join(c for c in unicodedata.normalize("NFKD", nom) if not unicodedata.combining(c))
+    return re.sub(r"[^A-Za-z0-9 _-]+", "-", plain).strip(" -") or "session"
+
+
+def dossier_tmux(cwd):
+    """cwd pour l'option -c de tmux, qui y développe ses formats (« # ») et lit un « ; » final comme la fin
+    de la commande : les deux sont échappés. None : un caractère de contrôle, le dossier est refusé."""
+    if any(unicodedata.category(c) in ("Cc", "Cs") for c in cwd):
+        return None
+    cwd = cwd.replace("#", "##")
+    return cwd[:-1] + "\\;" if cwd.endswith(";") else cwd
+
+
+def creer(nom, cwd, commande):
+    """Une session tmux nouvelle sur le serveur (nom libre suivant si pris), puis ouverte dans un onglet."""
+    c = dossier_tmux(cwd) if cwd else ""
+    if c is None:
+        dire(f"{nom} : dossier refusé, il contient un caractère de contrôle")
+        return
+    base = shlex.quote(nom)
+    script = (f"n={base}; i=2; while tmux has-session -t \"=$n\" 2>/dev/null; do n={base}\" $i\"; i=$((i+1)); done; "
+              f"tmux new-session -d -s \"$n\" {'-c ' + shlex.quote(c) if c else ''} {commande} && echo \"$n\"")
+    r = distant(TERMINAL, script)
+    if r is not None:
+        ouvrir(r.strip())
+
+
+def nom_fenetre(id_):
+    """Une autre fenêtre du centre, dite par son premier projet en haut."""
+    try:
+        with open(os.path.join(RUN, f"vps-centre-{id_}.choix.json")) as f:
+            projets = json.load(f)["vue"]["projets"]
+    except (OSError, ValueError, KeyError):
+        projets = []
+    return f"« {projets[0]} »" if projets else "Sessions"
+
+
+def montrer_demandee():
+    """La session d'ici qu'une autre fenêtre du centre demande à montrer passe à droite de la liste."""
+    demande = os.path.join(RUN, f"vps-centre-{ID}.montrer")
+    try:
+        with open(demande) as f:
+            w = json.load(f)
+        os.remove(demande)
+    except FileNotFoundError:
+        return
+    nom = next((n for n, i in disposition()["sessions"].items() if i == w), None)
+    afficher(nom) if nom else dire("session demandée introuvable ici")
+
+
+def rejoindre(role, s):
+    """Amène à l'écran la session ouverte s, d'après le terminal que son mod a publié."""
+    t = s.get("terminal") or {}
+    m = s["machine"]
+    if t.get("kind") == "tmux" and m == TERMINAL:
+        ouvrir(t["session"])
+    elif t.get("kind") == "kitty" and m == ICI and t.get("listen") == os.environ.get("KITTY_LISTEN_ON"):
+        # Tenue par le centre lui-même (reprise d'ici) : elle revient à droite de la liste.
+        with verrou:
+            nom = next((n for n, w in equipe["onglets"].items() if w == t.get("window")), None)
+        afficher(nom) if nom else dire(f"{role} : fenêtre introuvable ici")
+    elif t.get("kind") == "kitty" and m == ICI and (autre := next((i for i, l in listes() if l == t["listen"]), None)):
+        # Tenue par une autre fenêtre du centre : sa liste l'affiche elle-même à sa droite (lui donner le
+        # focus d'ici montrait son garage, sans la liste). GNOME signale la fenêtre sans la mettre devant.
+        ecrire(os.path.join(RUN, f"vps-centre-{autre}.montrer"), int(t["window"]))
+        dire(f"signalée en haut : {nom_fenetre(autre)}")
+    elif t.get("kind") == "kitty" and m == ICI:
+        r = subprocess.run(["kitten", "@", "--to", t["listen"], "focus-window", "--match", f"id:{int(t['window'])}"],
+                           capture_output=True, **DETACHE, text=True)
+        if r.returncode != 0:
+            dire(f"{role} : fenêtre kitty introuvable")
+    elif not t:
+        dire(f"{role} : sur {m}, terminal non publié")
+    else:
+        dire(f"{role} : sur {m} ({t.get('kind')}), pas joignable d'ici")
+
+
+def tenue_ailleurs(s):
+    """La session tourne sur ce poste dans une autre fenêtre kitty, qui seule peut l'afficher."""
+    t = s.get("terminal") or {}
+    return t.get("kind") == "kitty" and s["machine"] == ICI and not dans_ce_centre(s)
+
+
+def amener_ici(role, s):
+    """Une session tenue par une autre fenêtre passe dans celle-ci : arrêt propre là-bas (refusé si elle
+    travaille), puis reprise ici sur sa conversation. kitty ne sait pas déplacer une vue d'une instance à
+    l'autre."""
+    if not os.path.isabs(s.get("cwd") or ""):
+        dire(f"{role} : dossier inconnu")
+        return
+    if deja_lance("amener " + s["sid"]) or not arreter(role, s):
+        return
+    t = s["terminal"]
+    if any(l == t["listen"] for _, l in listes()):  # sa vue dans l'autre centre, où il ne reste qu'un shell
+        subprocess.run(["kitten", "@", "--to", t["listen"], "close-window", "--match", f"id:{int(t['window'])}"],
+                       capture_output=True, **DETACHE, timeout=10)
+    reprendre(role, {"machine": ICI, "sid": s["sid"], "cwd": s["cwd"]})
+
+
+def reprendre(role, rep):
+    """Rouvre la dernière session fermée du rôle sur sa machine, sur sa conversation, dans un onglet du
+    centre (les comptes Claude de ce poste partagent leurs conversations, `claude` prend le compte courant)."""
+    if rep["machine"] not in (TERMINAL, ICI):
+        dire(f"{role} : reprise sur {rep['machine']} pas prévue")
+        return
+    if not UUID.fullmatch(rep.get("sid") or "") or not os.path.isabs(rep.get("cwd") or ""):
+        dire(f"{role} : session fermée illisible")
+        return
+    commande = f"{CLAUDE} --resume {rep['sid']}; exec bash"
+    dire(f"{role} : reprise sur {rep['machine']}…")
+    if rep["machine"] == TERMINAL:
+        creer(nom_tmux(role), rep["cwd"], "bash -lic " + shlex.quote(commande))
+    else:
+        # Sur ce poste, sans tmux : l'onglet du centre tient la session lui-même. Son mod la publie ensuite
+        # avec ce terminal kitty, et un clic la ramène ici.
+        onglet(f"{role} ({ICI})", ["bash", "-lic", commande], rep["cwd"])
+
+
+CLAUDE = reglages.lire("commandes.claude")
+SESSIONS = reglages.lire("commandes.sessions")  # du mod, sur chaque machine
+
+
+def arreter(role, s):
+    """« Couper » : arrête proprement cette session-là (son identifiant : sans ambiguïté si le rôle est ouvert deux
+    fois), sur sa machine : sessions stop refuse si elle travaille, pose une question ou a du courrier
+    non lu. Sa conversation reste à reprendre."""
+    sid = s.get("sid") or ""
+    if not UUID.fullmatch(sid) or s["machine"] not in (TERMINAL, ICI):
+        dire(f"{role} : ne se coupe pas d'ici")
+        return False
+    dire(f"{role} : coupure sur {s['machine']}…")
+    commande = f"{SESSIONS} stop {sid}"
+    if s["machine"] == TERMINAL:
+        sortie = distant(TERMINAL, commande)
+    else:
+        r = subprocess.run(["bash", "-c", commande], capture_output=True, **DETACHE, text=True, timeout=60)
+        sortie = r.stdout if r.returncode == 0 else None
+        if sortie is None:
+            dire(f"{role} : {(r.stderr or r.stdout).strip()[:60] or 'coupure refusée'}")
+    if sortie is not None:
+        dire(f"{role} : coupée sur {s['machine']}")
+    relire()
+    return sortie is not None
+
+
+HELPER = reglages.lire("commandes.relancer")  # claude-helper, même chemin sur chaque machine ; None : pas de « Redémarrer »
+REDEMARRAGE = {3: "plus ouverte", 4: "ni lanceur ni fenêtre kitty : à relancer à la main"}
+
+
+def redemarrer(sessions):
+    """Relance ces sessions sur leur propre profil, avec leur conversation, chacune dès qu'elle est au
+    repos (claude-helper profile restart, détaché) : pour charger un connecteur ajouté. Une commande
+    par machine."""
+    par_machine = {}
+    for s in sessions:
+        if UUID.fullmatch(s.get("sid") or "") and s["machine"] in (TERMINAL, ICI):
+            par_machine.setdefault(s["machine"], []).append(s["sid"])
+    if not par_machine:
+        dire("rien à redémarrer d'ici")
+    for machine, sids in par_machine.items():
+        commande = f"{HELPER} profile restart {' '.join(sids)}; echo \"code $?\""
+        if machine == TERMINAL:
+            sortie = distant(TERMINAL, commande)
+        else:
+            sortie = subprocess.run(["bash", "-c", commande], capture_output=True, **DETACHE, text=True,
+                                    timeout=60).stdout
+        code = int(sortie.rsplit("code ", 1)[1]) if sortie and "code " in sortie else None
+        if code == 0:
+            dire(f"{machine} : {len(sids)} session(s) redémarrent dès qu'elles sont au repos")
+        elif code is not None:
+            dire(f"{machine} : {REDEMARRAGE.get(code) or sortie.strip().splitlines()[0][:60]}")
+
+
+A_OUVRIR = os.path.join(RUN, "vps-centre-a-ouvrir")  # écrit par bin/vps-veilleur
+VEILLEUR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "vps-veilleur")
+
+
+def veiller():
+    """Le veilleur sert le centre : une session que le serveur demande à montrer (un rôle
+    réveillé, « login … ») s'ouvre ici sans s'afficher, et le presse-papiers est donné au serveur. Il n'y en
+    a qu'un par poste (verrou) ; la première liste qui prend la file ouvre ses sessions."""
+    veilleur, essai = None, 0.0
+    while True:
+        # Relancé toutes les 30 s s'il s'est arrêté : sans effet tant que celui d'une autre liste tient le verrou.
+        if (veilleur is None or veilleur.poll() is not None) and time.time() - essai >= 30:
+            essai = time.time()
+            veilleur = subprocess.Popen([VEILLEUR], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **DETACHE)
+        time.sleep(1)
+        try:
+            montrer_demandee()
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            dire(f"session demandée : {str(e)[:40]}")
+        prise = f"{A_OUVRIR}.{ID}"
+        try:
+            os.rename(A_OUVRIR, prise)
+        except FileNotFoundError:
+            continue
+        with open(prise) as f:
+            noms = [n.strip() for n in f if re.fullmatch(r"[A-Za-z0-9 _-]{1,100}", n.strip())]
+        os.remove(prise)
+        for nom in dict.fromkeys(noms):
+            # Journalisé : une demande du serveur ne doit pas se perdre sans trace.
+            try:
+                issue = "ouverte" if garer(nom, attache(nom)) else "non ouverte (kitty)"
+            except Exception as e:
+                issue = f"échec : {e!r}"
+            with open(os.path.join(ETAT, "a-ouvrir.log"), "a") as f:
+                f.write(f"{time.strftime('%d/%m %H:%M:%S')} liste {ID} : {nom} {issue}\n")
+            dire(f"{nom} : {issue} à la demande de {TERMINAL}")
+        relire()
+
+
+def ecrire_acteur(role, changer, apres=None, placer=False):
+    """Une écriture du rôle dans yah (PUT /actors/{rôle}, étape 2 de docs/modele.md du dépôt yah) : son
+    état lu (groupe, manager, statut), changé par `changer`, renvoyé sur sa version ; placer=True le
+    range derrière `apres` (None : en tête du groupe). Le centre signe Yah-Surface: centre (l'historique
+    dit « centre du poste »). Rend None si c'est fait, sinon la raison de yah."""
+    chemin = "/actors/" + urllib.parse.quote(role, safe="")
+    try:
+        with YAH.open(requete(chemin), timeout=15) as x:
+            lu = json.load(x)
+        etat = {"group": lu["group"], "manager": lu["manager"], "status": lu["status"], **changer}
+        if placer:
+            etat["after"] = apres
+        req = requete(chemin, method="PUT", data=json.dumps(etat).encode(), headers={
+            "Content-Type": "application/json", "If-Match": f'"{lu["version"]}"', "Yah-Surface": "centre"})
+        with YAH.open(req, timeout=15):
+            pass
+    except urllib.error.HTTPError as e:
+        try:
+            raison = json.loads(e.read()).get("detail") or ""
+        except ValueError:
+            raison = ""
+        return "changé ailleurs entre-temps : réessaie" if e.code == 412 else f"refusé par yah ({e.code}) {raison}"
+    except (OSError, ValueError, KeyError) as e:
+        return "yah : " + str(e)[:60]
+    return None
+
+
+def get_yah(chemin):
+    with YAH.open(requete(chemin), timeout=15) as x:
+        return json.load(x)
+
+
+def changer_role(role, changer, fait):
+    """Tourne à part : l'écriture, puis ce qu'elle a fait, ou la raison du refus."""
+    raison = ecrire_acteur(role, changer)
+    dire(f"{role} : {raison or fait}"[:120])
+    relire()
+
+
+def archiver_role(role):
+    """Archive le rôle (statut « archivé » de yah) : il sort de l'annuaire et de la liste sur toutes les
+    machines, se retrouve par « Rouvrir un rôle archivé » dans le menu de son projet. yah refuse (409) un
+    rôle qui a une session active ou des rôles actifs sous lui. Tourne à part."""
+    changer_role(role, {"status": "archived"}, "archivé")
+
+
+def confirmer_archivage(action):
+    menu.update(choses=[(f"Archiver « {action[1]} » : oui", lambda: threading.Thread(
+        target=archiver_role, args=(action[1],), daemon=True).start()), ("Annuler", lambda: None)],
+        choix=1, zones=[], y=menu.get("y_ligne", menu["y"]))
+
+
+def deplacer_ouverte(role, s, cible):
+    """Une session ouverte passe sur l'autre machine : arrêt propre sur sa machine (sessions stop :
+    refusé si elle travaille, pose une question ou a du courrier non lu), attente que yah la publie
+    fermée, puis une nouvelle session y prend le rôle, sans sa conversation : la continuité tient au
+    rôle (fiche, tâches, courrier dans yah), pas à la conversation."""
+    sid, source = s.get("sid") or "", s["machine"]
+    if not UUID.fullmatch(sid) or source not in (TERMINAL, ICI):
+        dire(f"{role} : session illisible")
+        return
+    dire(f"{role} : arrêt sur {source}…")
+    commande = f"{SESSIONS} stop {sid}"
+    if source == TERMINAL:
+        if distant(TERMINAL, commande) is None:
+            return
+    else:
+        r = subprocess.run(["bash", "-c", commande], capture_output=True, **DETACHE, text=True, timeout=60)
+        if r.returncode != 0:
+            dire(f"{role} : {(r.stderr or r.stdout).strip()[:60] or 'arrêt refusé'}")
+            return
+    dire(f"{role} : attente de la fermeture dans yah…")
+    for _ in range(40):  # 2 min : la machine publie au plus toutes les 2 min, aussitôt d'ordinaire
+        time.sleep(3)
+        relire()
+        with open(PARTAGE) as f:
+            d = json.load(f)
+        r = next((r for g in d["groupes"] for r in g["roles"] if r["role"] == role), None)
+        if r and not r["open"]:
+            ouvrir_role(role, cible, s.get("cwd"))
+            return
+    dire(f"{role} : arrêtée, mais fermeture pas encore publiée : rouvre-la dans un moment")
+
+
+lancements = {}  # rôle ou projet -> date du dernier lancement : un double clic n'ouvre pas deux sessions
+
+
+def deja_lance(cle_):
+    """Vrai si ce lancement vient d'être fait (moins de 20 s) ; sinon le note."""
+    if time.time() - lancements.get(cle_, 0) < 20:
+        dire("déjà lancé, patience…")
+        return True
+    lancements[cle_] = time.time()
+    return False
+
+
+def ouvrir_role(role, machine=TERMINAL, cwd=None):
+    """Une nouvelle session qui prend le rôle (`claude "/role <rôle>"`) : dans cwd s'il est donné (le
+    dossier de la session qu'elle remplace), sinon le dossier de travail de son projet dans
+    yah, sinon celui de ses sessions sur cette machine, sinon le dossier personnel : le premier qui
+    existe sur la machine. Le mod fait ses contrôles en prenant le
+    rôle (déjà tenu, groupe réservé à une autre machine). Tourne à part : lit yah."""
+    if deja_lance("rôle " + role):
+        return
+    relire()
+    with open(PARTAGE) as f:
+        d = json.load(f)
+    g = next((g for g in d["groupes"] if any(r["role"] == role for r in g["roles"])), None)
+    r = next((r for r in g["roles"] if r["role"] == role), None) if g else None
+    if not r:
+        dire(f"{role} : rôle inconnu de yah")
+        return
+    if r["open"]:
+        dire(f"{role} : déjà ouvert sur {r['open'][0]['machine']}")
+        return
+    range_ = None  # le dossier de travail du projet, dans yah
+    if g["group"] is not None:
+        try:
+            range_ = get_yah("/projects/" + urllib.parse.quote(g["group"], safe="")).get("folder")
+        except (OSError, ValueError) as e:
+            dire("yah : " + str(e)[:40])
+            return
+
+    def existe(c):
+        if machine != TERMINAL:
+            return os.path.isdir(c)
+        return distant(TERMINAL, f"test -d {shlex.quote(c)} && echo oui || echo non") == "oui\n"
+    # Le premier dossier qui existe sur la machine.
+    cwd = next((c for c in (cwd, range_, dossier(g, machine) if g["group"] is not None else None)
+                if c and existe(c)), None)
+    commande = f"{CLAUDE} {shlex.quote('/role ' + role)}; exec bash"
+    dire(f"{role} : nouvelle session sur {machine}…")
+    if machine == TERMINAL:
+        creer(nom_tmux(role), cwd, "bash -lic " + shlex.quote(commande))
+    else:
+        onglet(f"{role} ({ICI})", ["bash", "-lic", commande], cwd or os.path.expanduser("~"))
+
+
+def nouvelle(groupe, cwd, machine=TERMINAL):
+    """Un nouvel onglet : une session Claude sans rôle, sur le serveur ou sur ce poste, dans le dossier du
+    projet s'il en a un (sinon le dossier personnel)."""
+    if deja_lance(f"nouvel onglet {groupe} {machine}"):
+        return
+    dire(f"nouvel onglet{' dans ' + groupe if groupe else ''} sur {machine}…")
+    if machine == TERMINAL:
+        creer(nom_tmux(groupe or "session"), cwd, "bash -lic " + shlex.quote(f"{CLAUDE}; exec bash"))
+    else:
+        onglet(f"{groupe or 'session'} ({ICI}) {time.strftime('%H%M%S')}", ["bash", "-lic", f"{CLAUDE}; exec bash"],
+               cwd or os.path.expanduser("~"))
+
+
+def dossier(g, machine=TERMINAL):
+    """Le dossier de travail le plus fréquent des sessions du projet sur la machine (ouvertes ou à
+    reprendre) ; sur ce poste, à défaut, celui du serveur s'il existe ici aussi."""
+    vus = [x.get("cwd") for r in g["roles"] for x in r["open"] + ([r["resume"]] if r["resume"] else [])
+           if x.get("machine") == machine]
+    vus = [c for c in vus if c and os.path.isabs(c)]
+    if vus:
+        return max(set(vus), key=vus.count)
+    if machine == ICI:
+        c = dossier(g)
+        return c if c and os.path.isdir(c) else None
+    return None
+
+
+def deplacer(action, pas):
+    """Monte (pas -1) ou descend (pas 1) le rôle de la ligne parmi ceux de son projet, ouverts ou fermés
+    selon le sien : une écriture dans yah, le rôle rangé derrière son nouveau prédécesseur."""
+    if not action or action[0] not in ("session", "reprendre", "rien"):
+        return
+    role = action[1]
+    with verrou:
+        groupe = next((g for g in equipe["groupes"] if any(r["role"] == role for r in g["roles"])), None)
+    if not groupe or groupe["group"] is None:
+        dire(f"{role} : pas dans un projet")
+        return
+    noms = [r["role"] for r in groupe["roles"]]
+    ouvert = {r["role"]: bool(r["open"]) for r in groupe["roles"]}
+    voisins = [n for n in noms if ouvert[n] == ouvert[role]]
+    j = voisins.index(role) + pas
+    if not 0 <= j < len(voisins):
+        return
+    a, b = noms.index(role), noms.index(voisins[j])
+    noms[a], noms[b] = noms[b], noms[a]
+    k = noms.index(role)
+    raison = ecrire_acteur(role, {}, noms[k - 1] if k else None, placer=True)
+    if raison:
+        dire(f"{role} : {raison}"[:120])
+        threading.Thread(target=relire, daemon=True).start()
+        return
+    # Le nouvel ordre tout de suite à l'écran, dans tous les onglets ; yah le confirme à la lecture suivante.
+    with verrou:
+        par_nom = {r["role"]: r for r in groupe["roles"]}
+        groupe["roles"] = [par_nom[n] for n in noms]
+        vu = dict(equipe)
+    ecrire(PARTAGE, vu)
+
+
+def sous_menu(choses, choix=0):
+    menu.update(choses=choses, choix=choix, zones=[], y=menu.get("y_ligne", menu["y"]))
+
+
+def choisir_manager(role, groupe, changer=None):
+    """Le manager parmi les rôles actifs du groupe (aucun : il n'en a pas) ; changer : ce qui change
+    avec lui (le projet, quand on vient de « Changer de projet »)."""
+    with verrou:
+        g = next((g for g in equipe["groupes"] if g["group"] == groupe), {"roles": []})
+        candidats = [r["role"] for r in g["roles"] if r["role"] != role and r.get("version") is not None]
+    changer = changer or {}
+    ou = f" (projet {groupe})" if "group" in changer else ""
+    sous_menu([(f"Manager : {m}", lambda m=m: threading.Thread(target=changer_role, args=(
+                  role, {**changer, "manager": m}, f"manager {m}{ou}"), daemon=True).start()) for m in candidats]
+              + [("Sans manager", lambda: threading.Thread(target=changer_role, args=(
+                  role, {**changer, "manager": None}, f"sans manager{ou}"), daemon=True).start()),
+                 ("Annuler", lambda: None)])
+
+
+def choisir_projet(role):
+    """Le projet où passe le rôle, puis son manager dans ce projet."""
+    try:
+        projets = sorted(p["name"] for p in get_yah("/projects")["projects"] if p["status"] == "active")
+    except (OSError, ValueError, KeyError) as e:
+        dire("yah : " + str(e)[:60])
+        return
+    sous_menu([(f"Projet : {NOMS.get(p, p)}", lambda p=p: choisir_manager(role, p, {"group": p})) for p in projets]
+              + [("Annuler", lambda: None)], len(projets))
+
+
+def rouvrir_archive(action):
+    """Les rôles archivés du projet ; l'un choisi redevient actif, à la fin du projet."""
+    groupe = next((g["group"] for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
+    try:
+        archives = [a["name"] for a in get_yah("/actors?status=archived")["actors"]
+                    if a["kind"] == "role" and a["group"] == groupe]
+    except urllib.error.HTTPError as e:
+        archives = [] if e.code == 304 else None
+    except (OSError, ValueError, KeyError) as e:
+        dire("yah : " + str(e)[:60])
+        return
+    if not archives:
+        dire(f"{action[1]} : aucun rôle archivé")
+        return
+    sous_menu([(f"Rouvrir « {n} »", lambda n=n: threading.Thread(target=changer_role, args=(
+                  n, {"status": "active"}, "rouvert"), daemon=True).start()) for n in archives]
+              + [("Annuler", lambda: None)], len(archives))
+
+
+def gestes_role(role):
+    """Ce qui se change d'un rôle de yah, quel que soit l'état de sa session."""
+    with verrou:
+        groupe = next((g["group"] for g in equipe["groupes"] if any(r["role"] == role for r in g["roles"])), None)
+    return [("Changer de manager…", lambda: choisir_manager(role, groupe)),
+            ("Changer de projet…", lambda: choisir_projet(role))]
+
+
+def cle(action):
+    """Ce qui désigne une ligne d'un onglet à l'autre : la session, ou le groupe, ou le rôle."""
+    if not action:
+        return ""
+    if action[0] == "session":
+        return "session " + action[2]["sid"]
+    return " ".join(str(x) for x in action[:2])
+
+
+def plier(action):
+    """Replie ou déplie le projet de la ligne (Espace, ou clic sur sa flèche)."""
+    if action and action[0] == "groupe":
+        g, ouverts = action[1], action[2]
+        replie[g] = not replie.get(g, not ouverts)
+        garder_choix()
+
+
+def tmux_vps(s):
+    """Le nom de la session tmux de s si elle tourne sur le serveur, sinon None."""
+    t = s.get("terminal") or {}
+    return t.get("session") if t.get("kind") == "tmux" and s["machine"] == TERMINAL else None
+
+
+def dans_ce_centre(s):
+    """La session a son onglet dans cette fenêtre : tmux du serveur ouvert ici, ou terminal kitty d'ici."""
+    t = s.get("terminal") or {}
+    with verrou:
+        if tmux_vps(s) in equipe["onglets"]:
+            return True
+    return t.get("kind") == "kitty" and s["machine"] == ICI and t.get("listen") == os.environ.get("KITTY_LISTEN_ON")
+
+
+def revenir_a_droite():
+    """Le focus revient sur la session affichée."""
+    with verrou:
+        w = equipe["onglets"].get(equipe.get("affichee") or "")
+    if w is not None:
+        kitty("focus-window", "--match", f"id:{w}")
+
+
+def mettre_en_haut(nom):
+    """Le projet passe en haut de la fenêtre, déplié ; les autres projets se replient."""
+    if nom not in vue["projets"]:
+        vue["projets"].append(nom)
+    replie.clear()
+    garder_choix()
+
+
+def projet_de(action):
+    """Le projet de la ligne (son nom affiché), ou None."""
+    if not action:
+        return None
+    if action[0] in ("groupe", "nouvelle"):
+        return action[1]
+    if action[0] in ("session", "reprendre", "rien"):
+        with verrou:
+            g = next((g for g in equipe["groupes"] if any(r["role"] == action[1] for r in g["roles"])), None)
+        return NOMS.get(g["group"], g["group"]) if g else None
+    return None
+
+
+def nouvelle_ici(action, machine=TERMINAL):
+    """Un nouvel onglet dans le projet de la ligne, sinon le premier projet de la fenêtre, sinon sans."""
+    nom = projet_de(action) or (vue["projets"][0] if vue["projets"] else None)
+    with verrou:
+        g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == nom), None)
+    if g and g["group"] is not None:
+        nouvelle(nom, dossier(g, machine), machine)
+    else:
+        nouvelle(None, None, machine)
+
+
+def ouvrir_projet(action):
+    """Ses sessions ouvertes sur le serveur, dans l'ordre de la liste : le projet passe en haut, la première
+    devant, les autres dans leur garage."""
+    mettre_en_haut(action[1])
+    noms = [n for n in action[3] if n]
+    if not noms:
+        dire(f"{action[1]} : aucune session ouverte sur {TERMINAL}")
+        return
+    ouvrir(noms[0])
+    for n in noms[1:]:
+        garer(n, attache(n))
+
+
+def vues_du_projet(action):
+    """Les noms des vues de ce projet ouvertes dans cette fenêtre."""
+    with verrou:
+        return [n for n in action[3] if n and n in equipe["onglets"]]
+
+
+def fermer_vues(action):
+    """Ferme les vues du projet dans cette fenêtre ; les sessions continuent sur leur machine."""
+    vues = vues_du_projet(action)
+    for n in vues:
+        fermer(n)
+    return len(vues)
+
+
+def ne_plus_suivre(action):
+    """La fenêtre ne suit plus ce projet : ses vues se ferment, il descend parmi les autres, replié, et rien
+    n'y est plus compté. Les autres projets suivis gardent leurs plis."""
+    fermer_vues(action)
+    vue["projets"] = [p for p in vue["projets"] if p != action[1]]
+    replie.pop(action[1], None)
+    garder_choix()
+    dire(f"{action[1]} : plus suivi ici" if vue["projets"] else "plus rien de suivi : tout est montré")
+
+
+def agir(action):
+    if not action:
+        return
+    if action[0] == "fermes":
+        fermes[action[1]] = not fermes.get(action[1])
+        garder_choix()
+    elif action[0] == "groupe":
+        # Entrée ou clic sur un projet : la fenêtre se focalise sur lui (en haut, déplié, les autres
+        # repliés), sans rien ouvrir ; déjà focalisé, il se plie ou se déplie. Ouvrir ses sessions se
+        # fait par le menu (clic droit) : un clic à côté ouvrait tout un projet.
+        if action[1] in vue["projets"]:
+            plier(action)
+        else:
+            mettre_en_haut(action[1])
+    elif action[0] == "session":
+        if tenue_ailleurs(action[2]):  # l'amener ici, ou aller la voir là-bas : à choisir
+            ouvrir_menu(("ailleurs", action[1], action[2]), menu.get("y_ligne", 2))
+        else:
+            rejoindre(action[1], action[2])
+    elif action[0] == "nouvelle":
+        nouvelle_ici(action)
+
+    elif action[0] == "reprendre":
+        reprendre(action[1], action[2])
+    elif action[0] == "rien":
+        # Pas de session à reprendre : où l'ouvrir se choisit dans le menu.
+        ouvrir_menu(action, menu.get("y_ligne", 2))
+
+
+# ---- la liste --------------------------------------------------------------------------------
+
+# Signes et couleurs du lexique de yah (README de yah, section « Lexique ») : paires curses
+# 2 safran, 3 bleu, 4 vert, 5 gris, 6 rouge, posées dans main().
+ETATS = {"working": ("●", 3), "waiting": ("●", 2), "idle": ("●", 5)}
+NOMS = {"_": "rôles transverses", None: "sans projet"}
+
+
+def badge(attend):
+    """Le compte des messages pour la personne, en accent : rouge si l'un bloque sa session, safran sinon."""
+    return [(str(attend["open"]), 6 if attend["blocking"] else 2)] if attend["open"] else []
+
+
+def ligne_demande(r, action):
+    """Sous un rôle, en rouge, sa tâche la plus pressante (★, par la personne) et « +N » pour les autres ; None s'il
+    n'en a pas. Seul yah choisit (son lexique, « urgence, remonte ») : aucune règle ni nombre de jours ici. Sans icône (None) : la suite de la ligne du dessus, dont elle porte l'action ; les flèches la sautent."""
+    n, d = r["urgent"]["count"], r["urgent"]["first"]
+    if not d:
+        return None
+    return (f"    {'★ ' if d['starred'] else ''}{d['subject']}", 0, 6, None, action, [(f"+{n - 1}", 6)] if n > 1 else [])
+
+
+def duree(depuis):
+    """Le temps écoulé, en court : « 12 min », « 3 h », « 2 j »."""
+    minutes = int((time.time() - depuis) // 60)
+    return "<1 min" if minutes < 1 else f"{minutes} min" if minutes < 60 else \
+        f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} j"
+
+
+vus = {}  # sid -> (état, date où la liste l'a vu changer ; None : vu tel quel en démarrant)
+
+
+def anciennete(s):
+    """Depuis quand la session n'a rien fait de neuf, en court (« 12 min », « 3 h », « 2 j »), et sa
+    couleur curses ; vide si elle travaille. Repère : stateAt de yah s'il est publié, sinon le plus récent entre ta dernière
+    frappe (typedAt) et le dernier changement d'état vu par cette liste (mod 0.75.0 et yah qui
+    l'admet)."""
+    etat = s.get("state")
+    avant = vus.get(s["sid"])
+    if avant is None or avant[0] != etat:
+        vus[s["sid"]] = (etat, time.time() if avant is not None else None)
+    if etat == "working":
+        return "", 0
+    vu = vus[s["sid"]][1]
+    if s.get("stateAt"):
+        # Après le passage du mod en 0.75.0, stateAt part de son rechargement jusqu'au prochain
+        # changement d'état : un changement vu plus tôt par la liste est alors le vrai repère.
+        depuis = min(s["stateAt"] / 1000, vu) if vu else s["stateAt"] / 1000
+    else:
+        depuis = max([s["typedAt"] / 1000 if s.get("typedAt") else 0, vu or 0])
+    if not depuis:
+        return "", 0
+    texte = duree(depuis)
+    # Une information, en gris : l'orange est réservé à « t'attend ».
+    return texte, curses.color_pair(5)
+
+
+MASQUEES = os.path.join(ETAT, "masquees.json")  # commun aux fenêtres : [rôle, ou « sid:<sid> » sans rôle]
+masquees_lues = {"date": None, "cles": set()}
+
+
+def cle_masque(s):
+    return s.get("role") or f"sid:{s['sid']}"
+
+
+def masquees():
+    """Les sessions masquées, relues seulement quand le fichier change (la liste se redessine souvent)."""
+    try:
+        date = os.stat(MASQUEES).st_mtime
+    except FileNotFoundError:
+        return set()
+    if date != masquees_lues["date"]:
+        with open(MASQUEES) as f:
+            masquees_lues.update(date=date, cles=set(json.load(f)))
+    return masquees_lues["cles"]
+
+
+def masquee(s):
+    return cle_masque(s) in masquees()
+
+
+def masquer(s, oui):
+    """Sort la session du roulement (Maj+↑↓) et la range, grisée, sous les visibles ; ou l'y remet. Le
+    rôle est retenu, pas la session : son prochain tmux reste masqué."""
+    cles = masquees() | {cle_masque(s)} if oui else masquees() - {cle_masque(s)}
+    os.makedirs(ETAT, exist_ok=True)
+    ecrire(MASQUEES, sorted(cles))
+
+
+LUES = os.path.join(ETAT, "lues.json")  # commun aux fenêtres : {sid: date où la personne l'a vue pour la dernière fois}
+lues_lues = {"date": None, "lues": {}}
+
+
+def lues():
+    """{sid: date de vue} ; « _depuis » : la mise en service, avant laquelle tout tour fini compte pour lu
+    (sinon, au premier lancement, toutes les sessions seraient à voir)."""
+    try:
+        date = os.stat(LUES).st_mtime
+    except FileNotFoundError:
+        os.makedirs(ETAT, exist_ok=True)
+        ecrire(LUES, {"_depuis": time.time()})
+        date = os.stat(LUES).st_mtime
+    if date != lues_lues["date"]:
+        with open(LUES) as f:
+            lues_lues.update(date=date, lues=json.load(f))
+    return lues_lues["lues"]
+
+
+def marquer_lue(s):
+    """La session affichée est lue : sa date de vue avance (écrite au plus toutes les 5 s)."""
+    v = lues()
+    if time.time() - v.get(s["sid"], 0) >= 5:
+        os.makedirs(ETAT, exist_ok=True)
+        gardees = {sid: t for sid, t in v.items() if sid == "_depuis" or time.time() - t < 7 * 86400}
+        ecrire(LUES, {**gardees, s["sid"]: time.time()})
+
+
+# Passer d'une session à l'autre (Maj+↑↓) sans s'arrêter ne les marque pas lues : il y faut ce nombre de
+# secondes (réglage liste.lue_apres, relu quand le fichier change).
+delai = {"date": None, "secondes": 2}
+regard = {"sid": None, "depuis": 0.0}
+
+
+def lue_apres():
+    try:
+        date = os.stat(reglages.FICHIER).st_mtime
+    except OSError:  # entre deux écritures d'un éditeur
+        return delai["secondes"]
+    if date != delai["date"]:
+        delai["date"] = date
+        try:
+            v = reglages.lire("liste.lue_apres")
+            delai["secondes"] = 2 if v is None else v
+        except SystemExit as e:  # fichier fautif : dit, et la valeur d'avant reste
+            dire(str(e).split("config.toml : ")[-1])
+    return delai["secondes"]
+
+
+demande = {"date": 0.0, "etat": None}
+
+
+def etat_direct():
+    """(la fenêtre est au premier plan, nom de la session affichée), demandé à kitty par sa prise, sans lancer
+    de programme : la lecture partagée a jusqu'à 3 s de retard. None si kitty ne répond pas."""
+    ordre = {"cmd": "ls", "version": [0, 26, 0], "no_response": False, "payload": {"match_tab": f"window_id:{LISTE}"}}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(0.5)
+            c.connect(os.environ["KITTY_LISTEN_ON"].removeprefix("unix:"))
+            c.sendall(b"\x1bP@kitty-cmd" + json.dumps(ordre).encode() + b"\x1b\\")
+            recu = b""
+            while not recu.endswith(b"\x1b\\"):
+                bout = c.recv(65536)
+                if not bout:
+                    return None
+                recu += bout
+        rep = json.loads(recu[recu.index(b"{"):-2])
+        o = json.loads(rep["data"])[0]
+        return o["is_focused"], next((w["user_vars"]["centre_session"] for w in o["tabs"][0]["windows"]
+                                      if "centre_session" in w["user_vars"]), None)
+    except (OSError, ValueError, KeyError, IndexError):
+        return None
+
+
+def session_vue():
+    """La session affichée à droite si la fenêtre est au premier plan, sinon None. Tant qu'elle est à lire,
+    seul l'état direct de kitty compte, demandé au plus toutes les 0,4 s."""
+    with verrou:
+        nom, devant = equipe.get("affichee"), equipe.get("devant")
+    affichee = next((x for _, x in sessions_dans_l_ordre() if est_affichee(x, nom)), None)
+    if affichee and a_voir(affichee):
+        if time.monotonic() - demande["date"] >= 0.4:
+            demande.update(date=time.monotonic(), etat=etat_direct())
+        if demande["etat"]:
+            devant, nom = demande["etat"]
+            affichee = next((x for _, x in sessions_dans_l_ordre() if est_affichee(x, nom)), None)
+    return affichee if devant else None
+
+
+def regarder(s):
+    """La session que la personne a sous les yeux (None : aucune, ou la fenêtre n'est pas devant) : lue après
+    lue_apres() secondes sans en changer."""
+    sid = s["sid"] if s else None
+    if sid != regard["sid"]:
+        regard.update(sid=sid, depuis=time.monotonic())
+    if s and time.monotonic() - regard["depuis"] >= lue_apres():
+        marquer_lue(s)
+
+
+def a_voir(s):
+    """Elle t'attend. Une question ou une autorisation en plein tour : elle est bloquée, donc orange
+    jusqu'à ta réponse, même vue. Un tour que tu as lancé est fini : orange tant que tu ne l'as pas vue
+    lue_apres() secondes, dans une fenêtre au premier plan, ou en y tapant, puis gris. Un tour ouvert par
+    le courrier ne compte pas (le mod). Le seul signal en orange."""
+    if s.get("state") != "waiting" or not s.get("stateAt"):
+        return False
+    if s.get("waiting") == "question":
+        return True
+    v = lues()
+    vue = max(v.get(s["sid"], v.get("_depuis", 0)), (s.get("typedAt") or 0) / 1000)
+    return s["stateAt"] / 1000 > vue + 1
+
+
+def sessions_dans_l_ordre():
+    """[(nom, session)] ouvertes, dans l'ordre de la liste (projets en haut d'abord), même repliées."""
+    with verrou:
+        groupes = list(equipe["groupes"])
+        seules = list(equipe["seules"])
+    rang = {p: i for i, p in enumerate(vue["projets"])}
+    groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))
+    return [(r["role"], x) for g in groupes for r in g["roles"] for x in r["open"]] \
+        + [(x.get("name") or x["sid"][:8], x) for x in seules]
+
+
+def plie_par_defaut(nom, ouverts):
+    """Sans choix de la personne : hors du haut, un projet est replié ; sans projet en haut, un groupe l'est
+    s'il n'a rien d'ouvert."""
+    return nom not in vue["projets"] if vue["projets"] else not ouverts
+
+
+def rangees():
+    """Les sid des groupes repliés hors des projets du haut : la liste n'en montre rien, donc ni le
+    compte ni Ctrl+Tab ne les signalent."""
+    if not vue["projets"]:
+        return set()
+    with verrou:
+        groupes = [(NOMS.get(g["group"], g["group"]), [x for r in g["roles"] for x in r["open"]])
+                   for g in equipe["groupes"]] + [("sans rôle", list(equipe["seules"]))]
+    return {x["sid"] for nom, xs in groupes for x in xs
+            if nom not in vue["projets"] and replie.get(nom, plie_par_defaut(nom, xs))}
+
+
+def a_voir_ici(x, cachees):
+    """À voir, ouverte dans cette fenêtre, ni masquée ni rangée (cachees : rangees()) : ce que parcourt
+    Ctrl+Tab et que compte le haut de la liste."""
+    return a_voir(x) and not masquee(x) and x["sid"] not in cachees and dans_ce_centre(x)
+
+
+def suivante_a_voir(pas):
+    """Ctrl+Tab (pas 1) ou Ctrl+Maj+Tab (-1) : la session à voir suivante parmi celles de cette fenêtre,
+    hors masquées, aussitôt affichée."""
+    toutes = sessions_dans_l_ordre()
+    cachees = rangees()
+    ordre = [i for i, (_, x) in enumerate(toutes) if a_voir_ici(x, cachees)]
+    if not ordre:
+        dire("rien à voir dans cette fenêtre")
+        return
+    ici = next((i for i, (_, x) in enumerate(toutes) if est_affichee(x)), -1)
+    apres = [i for i in ordre if (i > ici if pas > 0 else i < ici)]
+    cible = (apres[0] if pas > 0 else apres[-1]) if apres else (ordre[0] if pas > 0 else ordre[-1])
+    nom, x = toutes[cible]
+    choisie["cle"] = cle(("session", nom, x))
+    agir(("session", nom, x))
+
+
+def est_affichee(s, affichee=None):
+    """La session est celle de droite, dans ce centre (affichee : son nom, s'il est mieux connu)."""
+    tmux = tmux_vps(s)
+    t = s.get("terminal") or {}
+    with verrou:
+        affichee = affichee or equipe.get("affichee")
+        mien = equipe["onglets"].get(affichee)
+    return (bool(tmux) and tmux == affichee) or (t.get("kind") == "kitty" and dans_ce_centre(s)
+                                                  and t.get("window") == mien)
+
+
+def ligne_session(nom, s, attend, card=True, double=False):
+    icone, couleur = ETATS["waiting"] if a_voir(s) else ETATS["working"] if s.get("state") == "working" \
+        else ETATS["idle"]
+    ici = dans_ce_centre(s)
+    actuelle = est_affichee(s)
+    marque = "▸ " if actuelle else "▹ " if ici else "  "
+    suffixe = "" if s["machine"] == TERMINAL else f"  {s['machine']}"
+    if double:  # le rôle est ouvert deux fois : laquelle est laquelle
+        suffixe += f"  {s['sid'][:4]}"
+    if not card:
+        suffixe += "  sans fiche"
+    attr = curses.A_BOLD if actuelle or a_voir(s) else 0
+    if masquee(s):
+        attr = curses.A_DIM | (curses.A_BOLD if actuelle else 0)
+    return (f"{marque}{nom}{suffixe}", attr, couleur, icone, ("session", nom, s), badge(attend))
+
+
+def ligne_fermee(r):
+    rep = r["resume"]
+    if rep:
+        ou = "" if rep["machine"] == TERMINAL else f" {rep['machine']}"
+        return (f"    {r['role']}  ↺{ou}", 0, 5, "○", ("reprendre", r["role"], rep), badge(r["attend"]))
+    return (f"    {r['role']}", curses.A_DIM, 5, "○", ("rien", r["role"]), badge(r["attend"]))
+
+
+def voisine(lignes, i, pas):
+    """La ligne suivante (pas 1) ou précédente (-1), hors lignes de demande (sans icône : None)."""
+    j = i + pas
+    while 0 <= j < len(lignes) and lignes[j][3] is None:
+        j += pas
+    return j if 0 <= j < len(lignes) else i
+
+
+def roulement(lignes, i, pas):
+    """La session suivante (pas 1) ou précédente (-1) à partir de la ligne i, ou None. Les masquées, et
+    celles qu'une autre fenêtre tient, sortent du roulement."""
+    i += pas
+    while 0 <= i < len(lignes):
+        action = lignes[i][4] or ("",)
+        if lignes[i][3] is not None and action[0] == "session" and not masquee(action[2]) \
+                and not tenue_ailleurs(action[2]):
+            return i
+        i += pas
+    return None
+
+
+def lignes_a_afficher():
+    if cherche["actif"]:
+        return resultats()
+    return lignes_equipe()
+
+
+def lignes_equipe():
+    """[(texte, attr, couleur, icone, action, badge)] : chaque projet avec ses rôles ouverts, ses rôles
+    fermés repliés derrière « + n fermés » ; puis les sessions sans rôle.
+
+    Les projets en haut de la fenêtre (Entrée sur leur nom, ou clic droit) viennent d'abord, dépliés ;
+    les autres suivent, repliés, dans l'ordre de GET /team (une fenêtre focalisée sur un
+    groupe), sans le nombre de leurs questions. Un projet replié ne montre rien dessous, pas même ses sessions ouvertes
+    dans cette fenêtre."""
+    with verrou:
+        groupes = list(equipe["groupes"])
+        seules = list(equipe["seules"])
+    rang = {p: i for i, p in enumerate(vue["projets"])}
+    groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))  # stable
+    out = []
+    for g in groupes:
+        nom = NOMS.get(g["group"], g["group"])
+        roles = g["roles"]
+        ouverts = [r for r in roles if r["open"]]
+        a_moi = nom in vue["projets"]
+        tous = {k: sum(r["attend"][k] for r in roles) for k in ("open", "blocking")}
+        sessions = [tmux_vps(x) for r in ouverts for x in r["open"]]
+        plie = replie.get(nom, plie_par_defaut(nom, ouverts))
+        tete = f"{'▸' if plie else '▾'} {nom} {len(ouverts)}/{len(roles)}"
+        # Une fenêtre qui suit des projets ne signale rien des autres.
+        signale = a_moi or not vue["projets"]
+        presse = sum(r["urgent"]["count"] for r in roles) if plie else 0  # déplié, ses rôles le disent
+        out.append((tete, curses.A_BOLD if signale else curses.A_BOLD | curses.A_DIM,
+                    0, "", ("groupe", nom, bool(ouverts), sessions),
+                    badge(tous) + ([(f"{presse} à faire", 6)] if presse else []) if signale else []))
+        if plie:  # replié : rien dessous, même ses sessions ouvertes ici
+            continue
+        # Les visibles, puis les masquées, chacune dans l'ordre des rôles ; les fermées ensuite.
+        for cachees in (False, True):
+            for r in ouverts:
+                for x in r["open"]:
+                    if masquee(x) == cachees:
+                        out.append(ligne_session(r["role"], x, r["attend"], r.get("card", True),
+                                                 len(r["open"]) > 1))
+                        if x is r["open"][-1] and not cachees:
+                            out.append(ligne_demande(r, out[-1][4]))
+        nouvel = ("  + nouvel onglet", curses.A_DIM, 0, "", ("nouvelle", nom), None)
+        reste = [r for r in roles if not r["open"]]
+        # Un rôle fermé avec une tâche à faire d'abord sort du repli : c'est ce qui s'oublierait.
+        oublies = [r for r in reste if ligne_demande(r, None)]
+        for r in oublies:
+            out.append(ligne_fermee(r))
+            out.append(ligne_demande(r, out[-1][4]))
+        reste = [r for r in reste if r not in oublies]
+        if not reste or not fermes.get(nom):
+            if reste:
+                out.append((f"  + {len(reste)} fermé{'s' if len(reste) > 1 else ''}", curses.A_DIM, 0, "",
+                            ("fermes", nom), None))
+            if g["group"] is not None:
+                out.append(nouvel)
+            continue
+        out.extend(ligne_fermee(r) for r in reste)
+        out.append(("  − replier les fermés", curses.A_DIM, 0, "", ("fermes", nom), None))
+        if g["group"] is not None:
+            out.append(nouvel)
+    if seules:
+        nom = "sans rôle"
+        plie = replie.get(nom, bool(vue["projets"]))
+        out.append((f"{'▸' if plie else '▾'} {nom} {len(seules)}", curses.A_BOLD, 0, "",
+                    ("groupe", nom, True, [tmux_vps(x) for x in seules]), None))
+        if not plie:
+            out.extend(ligne_session(x.get("name") or x["sid"][:8], x, RIEN)
+                       for x in sorted(seules, key=masquee))
+    out.append(("+ nouvel onglet sans projet", curses.A_DIM, 0, "", ("nouvelle", None), None))
+    return [x for x in out if x]
+
+
+cherche = {"actif": False, "texte": ""}  # « aller sur » : / ou Ctrl+Maj+F, puis quelques lettres
+
+
+def simple(texte):
+    return "".join(c for c in unicodedata.normalize("NFKD", texte.lower()) if not unicodedata.combining(c))
+
+
+def resultats():
+    """Les lignes qui répondent à la recherche : sessions ouvertes, puis rôles fermés à reprendre, dont
+    le rôle ou le projet contient chaque mot tapé ; le rôle qui commence par le texte d'abord."""
+    mots = simple(cherche["texte"]).split()
+    with verrou:
+        groupes = list(equipe["groupes"])
+        seules = list(equipe["seules"])
+    ouvertes, fermees = [], []
+    for g in groupes:
+        projet = NOMS.get(g["group"], g["group"])
+        for r in g["roles"]:
+            fouille = simple(f"{r['role']} {projet}")
+            if not all(m in fouille for m in mots):
+                continue
+            debut = not simple(r["role"]).startswith(simple(cherche["texte"]))
+            if r["open"]:
+                for x in r["open"]:
+                    t = ligne_session(r["role"], x, r["attend"], r.get("card", True), len(r["open"]) > 1)
+                    ouvertes.append((debut, (t[0] + f"  · {projet}",) + t[1:]))
+            elif r["resume"]:
+                rep = r["resume"]
+                ou = "" if rep["machine"] == TERMINAL else f" {rep['machine']}"
+                fermees.append((debut, (f"    {r['role']}  ↺{ou}  · {projet}", 0, 5, "○",
+                                        ("reprendre", r["role"], rep), badge(r["attend"]))))
+    for x in seules:
+        nom = x.get("name") or x["sid"][:8]
+        if all(m in simple(nom) for m in mots):
+            ouvertes.append((True, ligne_session(nom, x, RIEN)))
+    return [t for _, t in sorted(ouvertes, key=lambda p: p[0])] + [t for _, t in sorted(fermees, key=lambda p: p[0])]
+
+
+menu = {"choses": [], "y": 0, "choix": 0, "zones": []}  # le menu du clic droit, ouvert s'il a des choses
+
+
+def choses_du_menu(action):
+    """[(libellé, geste)] pour la ligne : ce qu'on peut faire de cette session, ce rôle ou ce projet."""
+    if not action:
+        return []
+    if action[0] == "ailleurs":
+        role, s = action[1:]
+        return [("Ouvrir ici", lambda: threading.Thread(
+                    target=amener_ici, args=(role, s), daemon=True).start()),
+                ("Aller à la fenêtre où elle est", lambda: rejoindre(role, s))]
+    if action[0] == "session":
+        s = action[2]
+        choses = choses_du_menu(("ailleurs", action[1], s)) if tenue_ailleurs(s) else \
+            [] if est_affichee(s) else [("Afficher", lambda: agir(action))]
+        if masquee(s):
+            choses.append(("Démasquer (Ctrl+Maj+M)", lambda: masquer(s, False)))
+        else:
+            choses.append(("Masquer (Ctrl+Maj+M)", lambda: masquer(s, True)))
+        if s["machine"] in (TERMINAL, ICI):
+            choses.append(("Couper (reprenable, conversation gardée)", lambda: threading.Thread(
+                target=arreter, args=(action[1], s), daemon=True).start()))
+            if HELPER:
+                choses.append(("Redémarrer (charger un connecteur ajouté)", lambda: threading.Thread(
+                    target=redemarrer, args=([s],), daemon=True).start()))
+        if s.get("role") and s["machine"] in (TERMINAL, ICI):
+            autre = ICI if s["machine"] == TERMINAL else TERMINAL
+            choses.append((f"Ouvrir sur {autre}", lambda: threading.Thread(
+                target=deplacer_ouverte, args=(action[1], s, autre), daemon=True).start()))
+        if s.get("role"):
+            choses += gestes_role(action[1])
+        return choses
+    if action[0] == "reprendre":
+        autre = ICI if action[2]["machine"] == TERMINAL else TERMINAL
+        return [(f"Reprendre sur {action[2]['machine']}", lambda: agir(action)),
+                (f"Nouvelle session sur {autre}", lambda: threading.Thread(
+                    target=ouvrir_role, args=(action[1], autre, action[2].get("cwd")), daemon=True).start()),
+                *gestes_role(action[1]),
+                ("Archiver le rôle…", lambda: confirmer_archivage(action))]
+    if action[0] == "groupe":
+        choses = [("Ouvrir toutes ses sessions ici", lambda: ouvrir_projet(action))]
+        if action[1] in vue["projets"]:
+            choses.append(("Ne plus suivre dans la fenêtre", lambda: ne_plus_suivre(action)))
+        else:
+            choses.append(("Suivre dans cette fenêtre", lambda: mettre_en_haut(action[1])))
+            if vues_du_projet(action):
+                choses.append(("Fermer ses vues ici", lambda: fermer_vues(action)))
+        choses.append(("Plier ou déplier (Espace)", lambda: plier(action)))
+        with verrou:
+            g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
+        if g and g["group"] is not None:
+            choses.append(("Nouvel onglet dans le projet", lambda: nouvelle_ici(action)))
+            choses.append(("Rouvrir un rôle archivé…", lambda: rouvrir_archive(action)))
+        ouvertes = [x for r in (g or {}).get("roles", []) for x in r.get("open", [])]
+        if ouvertes and HELPER:
+            choses.append((f"Redémarrer {'ses ' + str(len(ouvertes)) + ' sessions' if len(ouvertes) > 1 else 'sa session'}", lambda: threading.Thread(
+                target=redemarrer, args=(ouvertes,), daemon=True).start()))
+        return choses
+    if action[0] == "rien":
+        return [(f"Ouvrir sur {m}", lambda m=m: threading.Thread(target=ouvrir_role, args=(action[1], m),
+                                                                  daemon=True).start()) for m in (TERMINAL, ICI)] \
+            + gestes_role(action[1]) + [("Archiver le rôle…", lambda: confirmer_archivage(action))]
+    if action[0] == "nouvelle":
+        return [(f"Ouvrir sur {TERMINAL}", lambda: nouvelle_ici(action, TERMINAL)),
+                (f"Ouvrir sur {ICI}", lambda: nouvelle_ici(action, ICI))]
+    return []
+
+
+def ouvrir_menu(action, y):
+    menu.update(choses=choses_du_menu(action), y=y, choix=0, zones=[])
+    if not menu["choses"]:
+        dire("rien à faire sur cette ligne")
+
+
+def dessiner_menu(scr, h, w):
+    """Le menu, sous la ligne cliquée (au-dessus s'il n'y a pas la place), encadré."""
+    choses = menu["choses"]
+    large = min(w - 2, max(len(c[0]) for c in choses) + 4)
+    haut = menu["y"] + 1 if menu["y"] + 1 + len(choses) + 2 <= h - 1 else max(0, menu["y"] - len(choses) - 2)
+    x = 1
+    scr.addnstr(haut, x, "┌" + "─" * (large - 2) + "┐", large, curses.A_BOLD)
+    menu["zones"] = []
+    for k, (libelle, _) in enumerate(choses):
+        a = curses.A_REVERSE if k == menu["choix"] else 0
+        scr.addnstr(haut + 1 + k, x, "│" + f" {libelle}".ljust(large - 2)[:large - 2] + "│", large, a)
+        menu["zones"].append(haut + 1 + k)
+    scr.addnstr(haut + 1 + len(choses), x, "└" + "─" * (large - 2) + "┘", large, curses.A_BOLD)
+
+
+def version(texte):
+    """« 0.69.0 » -> (0, 69, 0), pour comparer ; None si absente."""
+    return tuple(int(n) for n in re.findall(r"\d+", texte)) if texte else None
+
+
+def dessiner(scr, lignes, choix, haut):
+    scr.erase()
+    h, w = scr.getmaxyx()
+    with verrou:
+        erreur = equipe["erreur"]
+        machines = list(equipe["machines"])
+    if cherche["actif"]:
+        scr.addnstr(0, 0, f" aller sur : {cherche['texte']}▏", w - 1, curses.A_BOLD | curses.color_pair(2))
+    else:
+        scr.addnstr(0, 0, " Équipe", w - 1, curses.A_BOLD)
+    x = 9
+    if cherche["actif"]:
+        pass
+    elif erreur:
+        scr.addnstr(0, x, erreur, max(0, w - x - 1), curses.color_pair(6))
+    else:
+        # L'état des machines : publie (● vert) ou muette (● rouge) ; ⬆ safran si son mod est en retard
+        # sur la plus haute version tirée ailleurs (machines[].mod de GET /team, mod 0.69.0 et après).
+        versions = {m["machine"]: version(m.get("mod")) for m in machines}
+        haute = max((v for v in versions.values() if v), default=None)
+        for m in machines:
+            retard = versions[m["machine"]] is not None and versions[m["machine"]] < haute
+            if x + len(m["machine"]) + 3 + 2 * retard >= w:
+                break
+            scr.addnstr(0, x, "●", 1, curses.color_pair(6 if m.get("stale") else 4))
+            scr.addnstr(0, x + 2, m["machine"], w - x - 3)
+            x += len(m["machine"]) + 3
+            if retard:
+                scr.addnstr(0, x, "⬆", 1, curses.color_pair(2) | curses.A_BOLD)
+                x += 2
+            x += 1
+    if not cherche["actif"]:
+        cachees = rangees()
+        toutes = [x for _, x in sessions_dans_l_ordre() if a_voir_ici(x, cachees)
+                  or not vue["projets"] and a_voir(x) and not masquee(x)]
+        n = sum(1 for x in toutes if a_voir_ici(x, cachees))
+        if toutes:
+            # Une fenêtre focalisée sur des projets ne signale rien d'ailleurs.
+            ailleurs = f" · {len(toutes) - n} ailleurs" if len(toutes) > n else ""
+            scr.addnstr(1, 0, f" ● {n} t'attend{'ent' if n > 1 else ''} ici (Ctrl+Tab){ailleurs}", w - 1,
+                        curses.color_pair(2) | (curses.A_BOLD if n else curses.A_DIM))
+    visibles = h - 3
+    choix = max(0, min(choix, len(lignes) - 1))
+    if choix < haut:
+        haut = choix
+    elif choix >= haut + visibles:
+        haut = choix - visibles + 1
+    zones = []
+    for k, (texte, attr, couleur, icone, action, comptes) in enumerate(lignes[haut:haut + visibles]):
+        y = 2 + k
+        i = haut + k
+        a = attr | (curses.A_REVERSE if i == choix else 0)
+        scr.addnstr(y, 0, " " * (w - 1), w - 1, a)
+        largeur = len(texte)
+        if action and action[0] == "groupe":
+            scr.addnstr(y, 1, texte, max(0, w - 2), a)
+        else:
+            scr.addnstr(y, 2, icone or " ", 1, curses.color_pair(couleur) | a)
+            demande = icone is None  # le sujet d'une tâche : en couleur, coupé par « … » avant son « +N »
+            place = w - 4 - sum(len(n) + 2 for n, _ in comptes or [])
+            if demande and largeur > place:
+                texte = texte[:max(0, place - 1)] + "…"
+                largeur = len(texte)
+            scr.addnstr(y, 3, texte, max(0, w - 4), a | (curses.color_pair(couleur) if demande else 0))
+            age, couleur_age = anciennete(action[2]) if action and action[0] == "session" and not demande else ("", 0)
+            if age and 3 + largeur + 2 < w - 1:
+                scr.addnstr(y, 3 + largeur + 2, age, w - 1 - (3 + largeur + 2), a | couleur_age)
+                largeur += 2 + len(age)
+        x = (1 if action and action[0] == "groupe" else 3) + largeur + 2
+        for n, paire in comptes or []:
+            fin = min(w - 2 - len(n), x)
+            if fin > 0:
+                scr.addnstr(y, fin, n, w - 1 - fin, a | curses.A_BOLD | curses.color_pair(paire))
+            x += len(n) + 2
+        zones.append((y, i))
+    if time.time() < message["jusqua"]:
+        scr.addnstr(h - 1, 0, message["texte"], w - 1, curses.A_DIM)
+    elif cherche["actif"]:
+        scr.addnstr(h - 1, 1, "Entrée : y aller · ↑↓ · Échap : annuler", w - 2, curses.A_DIM)
+    else:
+        # L'aide (bin/vps-raccourcis), puis la légende, avec les mots du lexique.
+        scr.addnstr(h - 1, 1, "? aide", w - 2, curses.A_BOLD)
+        x = 9
+        for signe, paire, mot in (("●", 3, "au travail"), ("●", 2, "t'attend"), ("●", 5, "rien de neuf"),
+                                  ("↺", 0, "reprendre")):
+            if x + len(mot) + 3 >= w:
+                break
+            scr.addnstr(h - 1, x, signe, 1, curses.color_pair(paire))
+            scr.addnstr(h - 1, x + 2, mot, w - x - 3, curses.A_DIM)
+            x += len(mot) + 4
+    if menu["choses"]:
+        dessiner_menu(scr, h, w)
+    scr.refresh()
+    return zones, choix, haut
+
+
+SOURCE = os.path.realpath(__file__)
+NAISSANCE = os.stat(SOURCE).st_mtime
+
+
+def recharger_si_change(scr):
+    """Le fichier de la liste a changé : elle se relance d'elle-même sur la nouvelle version, si elle se
+    compile (pour itérer vite ; le choix, les plis et la vue sont dans CHOIX, gardés)."""
+    global NAISSANCE
+    try:
+        date = os.stat(SOURCE).st_mtime
+    except OSError:
+        return
+    if date == NAISSANCE or time.time() - date < 0.5:  # attendre la fin de l'écriture
+        return
+    try:
+        compile(open(SOURCE).read(), SOURCE, "exec")
+    except SyntaxError as e:
+        NAISSANCE = date
+        dire(f"nouvelle version illisible (ligne {e.lineno}) : je garde celle-ci")
+        return
+    curses.endwin()
+    os.execv(sys.executable, [sys.executable, SOURCE] + sys.argv[1:])
+
+
+tour = {"date": 0.0}  # le dernier passage de la boucle d'affichage
+
+
+def debloquer():
+    """Une séquence de souris coupée laisse ncurses attendre sa fin sans délai : la liste se figeait
+    jusqu'à la touche suivante. Boucle arrêtée depuis 2 s : un signal
+    interrompt cette lecture, et elle repart. Ailleurs (une commande longue), il est sans effet."""
+    while True:
+        time.sleep(1)
+        if time.time() - tour["date"] > 2:
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGUSR1)
+
+
+def raccourcis():
+    """L'aide : la fenêtre des raccourcis."""
+    subprocess.run([os.path.join(os.path.dirname(SOURCE), "vps-raccourcis")], check=False)
+
+
+def main(scr):
+    curses.curs_set(0)
+    curses.use_default_colors()
+    # Les couleurs du lexique de yah (valeurs du thème sombre), au plus près en 256 couleurs.
+    if curses.COLORS >= 256:
+        couleurs = {2: 214, 3: 75, 4: 149, 5: 242, 6: 209}
+    else:
+        couleurs = {2: curses.COLOR_YELLOW, 3: curses.COLOR_BLUE, 4: curses.COLOR_GREEN, 5: curses.COLOR_WHITE,
+                    6: curses.COLOR_RED}
+    for n, c in couleurs.items():
+        curses.init_pair(n, c, -1)
+    # Un seul événement par clic : l'appui, sans attendre de le résoudre en « clic ».
+    curses.mouseinterval(0)
+    curses.mousemask(curses.BUTTON1_PRESSED | curses.BUTTON3_PRESSED | curses.BUTTON4_PRESSED
+                     | getattr(curses, "BUTTON5_PRESSED", 0))
+    scr.timeout(150)
+    signal.signal(signal.SIGUSR1, lambda *_: None)
+    tour["date"] = time.time()
+    threading.Thread(target=debloquer, daemon=True).start()
+    threading.Thread(target=lire_yah, daemon=True).start()
+    threading.Thread(target=veiller, daemon=True).start()
+    threading.Thread(target=distant, args=(TERMINAL, "true"), daemon=True).start()
+    reprendre_choix()
+    choix, haut = 0, 0
+    while True:
+        # La ligne choisie suit sa clé (les lignes bougent avec yah) et le choix fait dans un autre onglet.
+        lignes = lignes_a_afficher()
+        cles = [cle(x[4]) for x in lignes]
+        reprendre_choix()
+        if not cherche["actif"] and choisie["cle"] in cles:
+            choix = cles.index(choisie["cle"])
+        avant = choix
+        zones, choix, haut = dessiner(scr, lignes, choix, haut)
+        tour["date"] = time.time()
+        k = scr.getch()
+        regarder(session_vue())
+        if k == -1:
+            recharger_si_change(scr)
+            continue
+        if cherche["actif"]:
+            # Recherche : les lettres filtrent, ↑ ↓ choisissent, Entrée y va, Échap annule.
+            if k == 27:
+                cherche.update(actif=False, texte="")
+                revenir_a_droite()
+            elif k in (curses.KEY_BACKSPACE, 127, 8):
+                cherche["texte"] = cherche["texte"][:-1]
+                choix = 0
+            elif k in (curses.KEY_DOWN, curses.KEY_UP):
+                choix = max(0, min(choix + (1 if k == curses.KEY_DOWN else -1), len(lignes) - 1))
+            elif k in (10, 13, curses.KEY_ENTER):
+                action = lignes[choix][4] if lignes else None
+                cherche.update(actif=False, texte="")
+                if action:
+                    choisie["cle"] = cle(action)
+                    agir(action)
+            elif k == curses.KEY_MOUSE:
+                try:
+                    _, _, my, _, b = curses.getmouse()
+                except curses.error:
+                    continue
+                for y, i in zones:
+                    if y == my and b & curses.BUTTON1_PRESSED:
+                        action = lignes[i][4]
+                        cherche.update(actif=False, texte="")
+                        choisie["cle"] = cle(action)
+                        agir(action)
+            elif 32 <= k <= 126:  # les noms de rôle s'écrivent sans accents
+                cherche["texte"] += chr(k)
+                choix = 0
+            continue
+        if menu["choses"]:
+            # Menu ouvert : ↑ ↓ Entrée ou clic choisissent, Échap ou un clic ailleurs le ferment.
+            geste = None
+            if k in (curses.KEY_DOWN, ord("j")):
+                menu["choix"] = min(menu["choix"] + 1, len(menu["choses"]) - 1)
+            elif k in (curses.KEY_UP, ord("k")):
+                menu["choix"] = max(menu["choix"] - 1, 0)
+            elif k in (10, 13, curses.KEY_ENTER):
+                geste = menu["choses"][menu["choix"]][1]
+            elif k == curses.KEY_MOUSE:
+                try:
+                    _, _, my, _, b = curses.getmouse()
+                except curses.error:
+                    my, b = -1, 0
+                if b & curses.BUTTON1_PRESSED and my in menu["zones"]:
+                    geste = menu["choses"][menu["zones"].index(my)][1]
+                elif b & (curses.BUTTON1_PRESSED | curses.BUTTON3_PRESSED):
+                    menu["choses"] = []
+            else:
+                menu["choses"] = []
+            if geste:
+                menu["choses"] = []
+                geste()
+            continue
+        if k in (curses.KEY_DOWN, ord("j")):
+            choix = voisine(lignes, choix, 1)
+        elif k in (curses.KEY_UP, ord("k")):
+            choix = voisine(lignes, choix, -1)
+        elif k in (curses.KEY_SR, curses.KEY_SF) and lignes:
+            # Maj+↑ / Maj+↓ : la session précédente ou suivante de la liste, aussitôt affichée. La fenêtre
+            # du centre envoie ces touches ici même quand le terminal de droite a le focus (bin/vps-centre).
+            i = roulement(lignes, choix, -1 if k == curses.KEY_SR else 1)
+            if i is not None:
+                choix = i
+                agir(lignes[i][4])
+        elif k in (ord("h"), 7) and lignes:
+            # Ctrl+Maj+M (la fenêtre l'envoie ici en Ctrl+G) : masquer la session affichée, h : celle de la
+            # ligne ; ou la démasquer. Masquer celle qu'on voit passe à la suivante, comme Maj+↓.
+            i = choix if k == ord("h") else next(
+                (i for i, x in enumerate(lignes) if (x[4] or ("",))[0] == "session" and est_affichee(x[4][2])), None)
+            if i is None or (lignes[i][4] or ("",))[0] != "session":
+                dire("pas de session à masquer ici")
+                continue
+            nom, x = lignes[i][4][1:]
+            suite = None
+            if not masquee(x) and est_affichee(x):
+                suite = roulement(lignes, i, 1)
+                suite = roulement(lignes, i, -1) if suite is None else suite
+            masquer(x, not masquee(x))
+            dire(f"{nom} : {'masquée' if masquee(x) else 'de nouveau visible'}")
+            if suite is not None:
+                choisie["cle"] = cles[suite]
+                garder_choix()
+                agir(lignes[suite][4])
+                continue
+        elif k in (11, 12):
+            # Ctrl+Tab / Ctrl+Maj+Tab (la fenêtre les envoie ici en Ctrl+K / Ctrl+L, bin/vps-centre).
+            suivante_a_voir(1 if k == 11 else -1)
+        elif k in (16, 14) and lignes:
+            # Ctrl+Maj+↑ / Ctrl+Maj+↓ (la fenêtre les envoie ici en Ctrl+P / Ctrl+N, bin/vps-centre) : le
+            # rôle de la ligne monte ou descend dans son projet, ordre gardé dans yah.
+            deplacer(lignes[choix][4], -1 if k == 16 else 1)
+        elif k == ord(" ") and lignes:
+            plier(lignes[choix][4])
+        elif k in (10, 13, curses.KEY_ENTER) and lignes:
+            menu["y_ligne"] = next((y for y, i in zones if i == choix), 2)
+            agir(lignes[choix][4])
+        elif k in (ord("n"), 20) and lignes:
+            # n, ou Ctrl+Maj+T (la fenêtre l'envoie ici en Ctrl+T) : nouvel onglet dans ce projet, sur le serveur.
+            nouvelle_ici(lignes[choix][4])
+        elif k in (ord("/"), 6):
+            # / ou Ctrl+Maj+F (la fenêtre l'envoie ici en Ctrl+F) : aller sur une session en tapant son nom.
+            cherche.update(actif=True, texte="")
+            choix, haut = 0, 0
+        elif k == ord("?"):
+            raccourcis()
+        elif k == ord("m") and lignes:
+            ouvrir_menu(lignes[choix][4], next((y for y, i in zones if i == choix), 2))
+        elif k == ord("x"):
+            with verrou:
+                affichee = equipe.get("affichee")
+            fermer(affichee) if affichee and affichee != "accueil" else dire("l'accueil reste ouvert")
+        elif k == curses.KEY_MOUSE:
+            try:
+                _, mx, my, _, b = curses.getmouse()
+            except curses.error:
+                continue
+            if b & curses.BUTTON1_PRESSED and my == scr.getmaxyx()[0] - 1 and mx < 8:
+                raccourcis()  # « ? aide », en bas à gauche
+            elif b & curses.BUTTON3_PRESSED:
+                # Clic droit : le menu de la ligne.
+                for y, i in zones:
+                    if y == my:
+                        choix = i
+                        ouvrir_menu(lignes[i][4], y)
+            elif b & curses.BUTTON4_PRESSED:
+                choix = max(choix - 3, 0)
+            elif b & getattr(curses, "BUTTON5_PRESSED", 0):
+                choix = min(choix + 3, len(lignes) - 1)
+            else:
+                for y, i in zones:
+                    if y == my:
+                        choix = i
+                        action = lignes[i][4]
+                        menu["y_ligne"] = y
+                        # Sur un projet, la flèche (▸ ▾) plie ou déplie ; le nom focalise la fenêtre sur lui.
+                        (plier if action and action[0] == "groupe" and mx <= 2 else agir)(action)
+        if lignes and choix != avant:
+            choisie["cle"] = cles[min(choix, len(cles) - 1)]
+            garder_choix()
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("ESCDELAY", "25")  # Échap ferme le menu tout de suite
+    heriter_choix()
+    if os.environ.pop("VPS_CENTRE_PLANTAGE", None):
+        dire(f"la liste a planté et redémarré : {JOURNAL}")
+    debut = time.time()
+    try:
+        curses.wrapper(main)
+    except Exception:
+        # Le plantage est écrit au journal, puis la liste repart (la fenêtre et ses sessions restent) ;
+        # deux plantages coup sur coup : elle s'arrête, l'erreur à l'écran.
+        import traceback
+        os.makedirs(ETAT, exist_ok=True)
+        with open(JOURNAL, "a") as f:
+            f.write(f"--- {time.strftime('%d/%m %H:%M:%S')} liste {ID}\n{traceback.format_exc()}")
+        if time.time() - debut < 10:
+            raise
+        os.execve(sys.executable, [sys.executable, SOURCE] + sys.argv[1:], dict(os.environ, VPS_CENTRE_PLANTAGE="1"))

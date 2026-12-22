@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Le texte du presse-papiers du poste, sur la sortie standard, comme `wl-paste --no-newline`.
+# Sur le poste : wl-paste. Sur le serveur : demande au veilleur du centre (bin/vps-veilleur,
+# côté poste, relié au serveur par ssh), qui le renvoie par un tube nommé ; rien n'est écrit
+# sur disque. Une notification le dit sur le poste à chaque lecture (heure, taille, pas
+# le contenu) ; aucune confirmation n'est demandée. Le poste doit
+# l'avoir autorisé (presse_papiers.lu_par_le_serveur). Usage : presse-papiers [> fichier | | commande]
+set -euo pipefail
+
+if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then
+  exec wl-paste --no-newline --type text/plain
+fi
+
+etat="${XDG_STATE_HOME:-$HOME/.local/state}/kitty-vps"
+[ -d "$etat" ] || { echo "presse-papiers : pas de centre relié à cette machine ($etat absent)" >&2; exit 1; }
+id=$(date +%s%N)-$$
+tube="$etat/pp-$id"
+( umask 077; mkfifo "$tube" )
+trap 'rm -f "$tube"' EXIT
+# Le nom de session n'admet pas « : » : le veilleur reconnaît la demande à ce préfixe.
+echo ":presse-papiers $id" >> "$etat/a-ouvrir"
+if ! contenu=$(timeout 10 cat "$tube" && printf x); then
+  echo "presse-papiers : pas de réponse du poste en 10 s (centre fermé, lecture non autorisée dans ses réglages, ou secret copié)" >&2
+  exit 1
+fi
+contenu=${contenu%x}
+[ -n "$contenu" ] || { echo "presse-papiers : vide, ou pas du texte" >&2; exit 1; }
+printf %s "$contenu"
