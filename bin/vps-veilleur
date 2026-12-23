@@ -55,6 +55,24 @@ donner() {
     "t=\$HOME/.local/state/kitty-vps/pp-$id; [ -p \"\$t\" ] && cat > \"\$t\"" || return 0
 }
 
+# L'inverse : une session du serveur remplace le presse-papiers (presse-papiers --copier). Son texte est lu
+# dans le tube nommé pc-<id>, et « ok » n'est rendu dans pp-<id> qu'une fois le texte relu à l'identique.
+# Une notification le dit : ce qui va être collé ne vient pas de la personne.
+MAX_COPIE=1000000
+recevoir() {
+  local id=$1 texte relu ssh=(ssh -o ControlMaster=no -o ControlPath=none -o BatchMode=yes "$serveur")
+  [[ $id =~ ^[0-9]+-[0-9]+$ ]] || return 0
+  [ "$("$moi_dir/reglages.py" presse_papiers.ecrit_par_le_serveur)" = oui ] || return 0
+  texte=$(timeout 10 "${ssh[@]}" "t=\$HOME/.local/state/kitty-vps/pc-$id; [ -p \"\$t\" ] && head -c $((MAX_COPIE + 1)) \"\$t\"" && printf x) || return 0
+  texte=${texte%x}
+  [ -n "$texte" ] && [ "$(printf %s "$texte" | wc -c)" -le "$MAX_COPIE" ] || return 0
+  notify-send -a "Sessions" -i edit-copy "$serveur a rempli ton presse-papiers" "$(date +%H:%M:%S), ${#texte} caractères" || return 0
+  printf %s "$texte" | wl-copy --type 'text/plain;charset=utf-8' >/dev/null 2>&1 || return 0
+  relu=$(timeout 5 wl-paste --no-newline 2>/dev/null && printf x) || return 0
+  [ "${relu%x}" = "$texte" ] || return 0
+  "${ssh[@]}" "t=\$HOME/.local/state/kitty-vps/pp-$id; [ -p \"\$t\" ] && echo ok > \"\$t\"" || return 0
+}
+
 montrer() {
   [[ $1 =~ ^[A-Za-z0-9\ _-]+$ ]] || return 0
   printf '%s\n' "$1" >>"$A_OUVRIR_CENTRE"
@@ -73,6 +91,7 @@ while vivant; do
     if IFS= read -r -t 15 nom <&3; then
       case $nom in
         ":presse-papiers "*) donner "${nom#:presse-papiers }" 9>&- & ;;
+        ":copier "*) recevoir "${nom#:copier }" 9>&- & ;;
         *) montrer "$nom" ;;
       esac
     elif [ $? -gt 128 ]; then

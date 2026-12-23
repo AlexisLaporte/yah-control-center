@@ -5,9 +5,28 @@
 # sur disque. Une notification le dit sur le poste à chaque lecture (heure, taille, pas
 # le contenu) ; aucune confirmation n'est demandée. Le poste doit
 # l'avoir autorisé (presse_papiers.lu_par_le_serveur). Usage : presse-papiers [> fichier | | commande]
+#
+# Avec --copier, l'inverse : l'entrée standard remplace le texte du presse-papiers (1 Mo au plus), avec une
+# notification. Réussit seulement si le poste a relu le même texte. Usage : commande | presse-papiers --copier
 set -euo pipefail
 
-if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then
+copier=
+case "$#:${1:-}" in
+  0:) ;;
+  1:--copier) copier=oui ;;
+  *) echo "usage : presse-papiers [--copier < texte]" >&2; exit 2 ;;
+esac
+
+if [ -n "$copier" ]; then
+  texte=$(head -c 1000001 && printf x)
+  texte=${texte%x}
+  [ -n "$texte" ] || { echo "presse-papiers : rien à copier" >&2; exit 1; }
+  [ "$(printf %s "$texte" | wc -c)" -le 1000000 ] || { echo "presse-papiers : plus de 1 Mo" >&2; exit 1; }
+  if [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null; then
+    printf %s "$texte" | wl-copy --type 'text/plain;charset=utf-8' >/dev/null 2>&1
+    exit
+  fi
+elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-paste >/dev/null; then
   exec wl-paste --no-newline --type text/plain
 fi
 
@@ -16,7 +35,16 @@ etat="${XDG_STATE_HOME:-$HOME/.local/state}/kitty-vps"
 id=$(date +%s%N)-$$
 tube="$etat/pp-$id"
 ( umask 077; mkfifo "$tube" )
-trap 'rm -f "$tube"' EXIT
+trap 'rm -f "$tube" "$etat/pc-$id"' EXIT
+if [ -n "$copier" ]; then
+  ( umask 077; mkfifo "$etat/pc-$id" )
+  echo ":copier $id" >> "$etat/a-ouvrir"
+  if printf %s "$texte" | timeout 10 tee "$etat/pc-$id" >/dev/null && [ "$(timeout 10 cat "$tube")" = ok ]; then
+    exit 0
+  fi
+  echo "presse-papiers : copie non confirmée par le poste (centre fermé, ou écriture non autorisée dans ses réglages)" >&2
+  exit 1
+fi
 # Le nom de session n'admet pas « : » : le veilleur reconnaît la demande à ce préfixe.
 echo ":presse-papiers $id" >> "$etat/a-ouvrir"
 if ! contenu=$(timeout 10 cat "$tube" && printf x); then

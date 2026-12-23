@@ -70,6 +70,10 @@ L'inverse, le serveur qui lit le presse-papiers du poste, est désactivé par d�
 du compte, sur le serveur, peut lire le texte du presse-papiers du poste** avec `presse-papiers`. Une notification
 le signale avant chaque lecture ; aucune confirmation n'est demandée. Un secret marqué comme tel par un gestionnaire de mots de passe n'est pas transmis.
 
+Le serveur peut aussi remplacer ce texte : `commande | presse-papiers --copier`, désactivé par défaut
+(`ecrit_par_le_serveur = true`), avec une notification à chaque fois. Relis ce que tu colles dans un terminal : le
+texte ne vient pas de toi.
+
 ## Les fichiers
 
 | Fichier | Rôle |
@@ -79,7 +83,7 @@ le signale avant chaque lecture ; aucune confirmation n'est demandée. Un secret
 | `bin/vps-veilleur` | reçoit les demandes du serveur (session à montrer, presse-papiers) |
 | `bin/vps-raccourcis` | la fenêtre des raccourcis |
 | `bin/vps-coller` | Ctrl+V : envoie une image au serveur |
-| `bin/presse-papiers` | sur le serveur, lit le presse-papiers du poste |
+| `bin/presse-papiers` | sur le serveur, lit ou remplace (`--copier`) le presse-papiers du poste |
 | `bin/reglages.py` | lit et vérifie les réglages |
 
 Le centre lit yah par ses routes (`/team`, `/projects`, `/actors`). Il partage deux choses avec le

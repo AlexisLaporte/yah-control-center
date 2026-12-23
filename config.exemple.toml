@@ -20,3 +20,5 @@ lue_apres = 2
 [presse_papiers]
 # true : tout programme de ton compte, sur le serveur, peut lire le texte du presse-papiers de ce poste.
 lu_par_le_serveur = false
+# true : tout programme de ton compte, sur le serveur, peut remplacer le texte du presse-papiers de ce poste.
+ecrit_par_le_serveur = false

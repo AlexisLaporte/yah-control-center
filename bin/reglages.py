@@ -27,6 +27,7 @@ CLES = {
     "commandes.sessions": (r"[~/][A-Za-z0-9_./-]*", True),
     "commandes.relancer": (r"[~/][A-Za-z0-9_./-]*", False),
     "presse_papiers.lu_par_le_serveur": (OUI_NON, False),
+    "presse_papiers.ecrit_par_le_serveur": (OUI_NON, False),
     "liste.lue_apres": (SECONDES, False),
 }
 
