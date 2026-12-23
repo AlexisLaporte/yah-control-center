@@ -43,6 +43,11 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
   replié, `N à faire`. yah les choisit, le centre n'a pas de règle à lui ;
 - `▸` la session affichée, `▹` une session ouverte dans cette fenêtre, hors de vue ; `↺` une session à reprendre.
 
+Une fenêtre suit tous les projets, ou seulement ceux que tu choisis ; la ligne sous le titre le dit. Clic droit sur un
+projet : « Ne suivre que lui », « Suivre aussi », « Ne plus suivre », « Suivre tous les projets ». Un projet suivi est
+en haut, en gras, avec ses alertes ; les autres sont dessous, repliés, grisés, sans alerte. Un clic simple sur un projet
+le plie ou le déplie, sans changer ce que la fenêtre suit.
+
 | Touche | Effet |
 |---|---|
 | Ctrl+Tab, Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente |

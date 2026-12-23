@@ -27,9 +27,8 @@ PARTOUT = [
 ]
 LISTE = [
     ("↑  ↓", "choisir une ligne (aussi k et j)"),
-    ("Entrée, clic", "ouvrir la session ; mettre le projet en avant"),
-    ("Espace", "plier ou déplier le projet"),
-    ("m, clic droit", "menu de la ligne"),
+    ("Entrée, clic", "ouvrir la session ; plier ou déplier le projet"),
+    ("m, clic droit", "menu ; sur un projet : le suivre ou non"),
     ("h", "masquer ou démasquer la session"),
     ("n", "nouvelle session dans le projet"),
     ("x", "fermer la vue (la session continue)"),

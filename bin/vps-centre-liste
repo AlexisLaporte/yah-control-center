@@ -17,14 +17,15 @@ au repos) ou coupée (reprenable, sa conversation gardée) ; un rôle est actif 
 ouverte peut être masquée (clic droit) : grisée, sortie du roulement Maj+↑↓, rangée sous les visibles
 et au-dessus des fermées ; un clic y va quand même. Dans un projet : ouvertes visibles, ouvertes
 masquées, fermées, chacune dans l'ordre des rôles.
-Entrée ou clic sur le nom d'un projet : la fenêtre se focalise sur lui (en haut, déplié, les autres
-repliés), sans rien ouvrir ; s'il l'est déjà, il se plie ou se déplie. Clic droit : « Ouvrir toutes
-ses sessions ici » (chacune de ses sessions ouvertes sur le serveur s'ouvre ici, et le projet passe en haut de la
-fenêtre, les autres repliés dessous), « Suivre dans cette fenêtre » (en haut, compté),
-« Ne plus suivre dans la fenêtre » (vues fermées, sessions intactes, plus compté).
+Une fenêtre suit tous les projets, ou seulement ceux choisis au menu (clic droit sur un projet) : « Ne suivre
+que lui », « Suivre aussi », « Ne plus suivre » (vues fermées, sessions intactes), « Suivre tous les projets ».
+Un projet suivi est en haut, en gras, compté ; les autres sont dessous, repliés, grisés, sans aucune alerte. La
+ligne sous le titre dit ce que la fenêtre suit. Seul le menu change le suivi : Entrée, Espace ou un clic sur un
+projet le plie ou le déplie, rien d'autre. « Ouvrir toutes ses sessions ici » ouvre chacune de ses sessions du
+serveur, et le suit.
 « + nouvel onglet », en bas de chaque projet : Claude dans le dossier du projet, sur le serveur (clic
 droit : sur ce poste ; raccourci Ctrl+Maj+T, ou n).
-Espace, ou clic sur sa flèche, le replie ou le déplie (ceux qui ont une session ouverte sont dépliés).
+Au départ, un projet suivi qui a une session ouverte est déplié.
 
 La liste garde dans $XDG_RUNTIME_DIR, propre à la fenêtre, sa dernière lecture de yah et ce
 que la personne a choisi (ligne, plis, vue) : elle se relance d'elle-même quand son fichier change, sans
@@ -83,7 +84,7 @@ equipe = {"groupes": [], "seules": [], "machines": [], "erreur": "", "onglets": 
 verrou = threading.Lock()
 replie = {}  # groupe -> True/False, choisi par la personne ; absent : déplié s'il a une session ouverte
 fermes = {}  # groupe -> True quand la personne a déplié ses rôles fermés
-vue = {"projets": []}  # les projets en haut de cette fenêtre, dépliés ; les autres repliés dessous
+vue = {"tout": True, "projets": []}  # la fenêtre suit tous les projets, ou seulement ceux de la liste (peut-être aucun)
 choisie = {"cle": "", "vu": 0.0}  # la ligne choisie (sa clé), et la date du fichier CHOIX déjà lu
 message = {"texte": "", "jusqua": 0}
 
@@ -363,7 +364,9 @@ def reprendre_choix():
     replie.update(d.get("replie", {}))
     fermes.clear()
     fermes.update(d.get("fermes", {}))
-    vue.update(d.get("vue", {}))
+    projets = d.get("vue", {}).get("projets", [])
+    # Un choix gardé avant « tout » : sans projet, la fenêtre suivait tout.
+    vue.update(projets=projets, tout=d.get("vue", {}).get("tout", not projets))
     return True
 
 
@@ -882,10 +885,10 @@ def cle(action):
 
 
 def plier(action):
-    """Replie ou déplie le projet de la ligne (Espace, ou clic sur sa flèche)."""
+    """Replie ou déplie le projet de la ligne (Entrée, Espace ou un clic)."""
     if action and action[0] == "groupe":
         g, ouverts = action[1], action[2]
-        replie[g] = not replie.get(g, not ouverts)
+        replie[g] = not replie.get(g, plie_par_defaut(g, ouverts))
         garder_choix()
 
 
@@ -912,10 +915,32 @@ def revenir_a_droite():
         kitty("focus-window", "--match", f"id:{w}")
 
 
-def mettre_en_haut(nom):
-    """Le projet passe en haut de la fenêtre, déplié ; les autres projets se replient."""
+def suit(nom):
+    """La fenêtre suit ce projet : il est en haut, compté, et ses alertes se voient."""
+    return vue["tout"] or nom in vue["projets"]
+
+
+def suivre(nom):
+    """La fenêtre suit aussi ce projet, déplié ; si elle les suivait tous, elle ne suit plus que lui. Les autres
+    gardent leurs plis."""
+    if vue["tout"]:
+        return suivre_seul(nom)
     if nom not in vue["projets"]:
         vue["projets"].append(nom)
+    replie[nom] = False
+    garder_choix()
+
+
+def suivre_seul(nom):
+    """La fenêtre ne suit que ce projet, déplié ; les autres se replient."""
+    vue.update(tout=False, projets=[nom])
+    replie.clear()
+    replie[nom] = False
+    garder_choix()
+
+
+def suivre_tout():
+    vue.update(tout=True, projets=[])
     replie.clear()
     garder_choix()
 
@@ -947,7 +972,7 @@ def nouvelle_ici(action, machine=TERMINAL):
 def ouvrir_projet(action):
     """Ses sessions ouvertes sur le serveur, dans l'ordre de la liste : le projet passe en haut, la première
     devant, les autres dans leur garage."""
-    mettre_en_haut(action[1])
+    suivre(action[1])
     noms = [n for n in action[3] if n]
     if not noms:
         dire(f"{action[1]} : aucune session ouverte sur {TERMINAL}")
@@ -973,12 +998,15 @@ def fermer_vues(action):
 
 def ne_plus_suivre(action):
     """La fenêtre ne suit plus ce projet : ses vues se ferment, il descend parmi les autres, replié, et rien
-    n'y est plus compté. Les autres projets suivis gardent leurs plis."""
+    n'y est plus compté. Si elle les suivait tous, elle suit encore chacun des autres. Les plis des autres restent."""
     fermer_vues(action)
-    vue["projets"] = [p for p in vue["projets"] if p != action[1]]
+    if vue["tout"]:
+        with verrou:
+            vue["projets"] = [NOMS.get(g["group"], g["group"]) for g in equipe["groupes"]] + [SANS_ROLE]
+    vue.update(tout=False, projets=[p for p in vue["projets"] if p != action[1]])
     replie.pop(action[1], None)
     garder_choix()
-    dire(f"{action[1]} : plus suivi ici" if vue["projets"] else "plus rien de suivi : tout est montré")
+    dire(f"{action[1]} : plus suivi ici")
 
 
 def agir(action):
@@ -988,16 +1016,11 @@ def agir(action):
         fermes[action[1]] = not fermes.get(action[1])
         garder_choix()
     elif action[0] == "groupe":
-        # Entrée ou clic sur un projet : la fenêtre se focalise sur lui (en haut, déplié, les autres
-        # repliés), sans rien ouvrir ; déjà focalisé, il se plie ou se déplie. Ouvrir ses sessions se
-        # fait par le menu (clic droit) : un clic à côté ouvrait tout un projet.
-        if action[1] in vue["projets"]:
-            plier(action)
-        else:
-            mettre_en_haut(action[1])
+        # Seulement plier ou déplier : regarder un projet ne change pas ce que la fenêtre suit (le menu le fait).
+        plier(action)
     elif action[0] == "session":
         if tenue_ailleurs(action[2]):  # l'amener ici, ou aller la voir là-bas : à choisir
-            ouvrir_menu(("ailleurs", action[1], action[2]), menu.get("y_ligne", 2))
+            ouvrir_menu(("ailleurs", action[1], action[2]), menu.get("y_ligne", 3))
         else:
             rejoindre(action[1], action[2])
     elif action[0] == "nouvelle":
@@ -1007,7 +1030,7 @@ def agir(action):
         reprendre(action[1], action[2])
     elif action[0] == "rien":
         # Pas de session à reprendre : où l'ouvrir se choisit dans le menu.
-        ouvrir_menu(action, menu.get("y_ligne", 2))
+        ouvrir_menu(action, menu.get("y_ligne", 3))
 
 
 # ---- la liste --------------------------------------------------------------------------------
@@ -1016,6 +1039,7 @@ def agir(action):
 # 2 safran, 3 bleu, 4 vert, 5 gris, 6 rouge, posées dans main().
 ETATS = {"working": ("●", 3), "waiting": ("●", 2), "idle": ("●", 5)}
 NOMS = {"_": "rôles transverses", None: "sans projet"}
+SANS_ROLE = "sans rôle"  # le groupe des sessions sans rôle, en bas
 
 
 def badge(attend):
@@ -1225,21 +1249,17 @@ def sessions_dans_l_ordre():
 
 
 def plie_par_defaut(nom, ouverts):
-    """Sans choix de la personne : hors du haut, un projet est replié ; sans projet en haut, un groupe l'est
-    s'il n'a rien d'ouvert."""
-    return nom not in vue["projets"] if vue["projets"] else not ouverts
+    """Sans choix de la personne : un projet est replié si la fenêtre ne le suit pas, ou s'il n'a rien d'ouvert."""
+    return not suit(nom) or not ouverts
 
 
 def rangees():
-    """Les sid des groupes repliés hors des projets du haut : la liste n'en montre rien, donc ni le
-    compte ni Ctrl+Tab ne les signalent."""
-    if not vue["projets"]:
-        return set()
+    """Les sid des projets que la fenêtre ne suit pas, même dépliés pour y jeter un œil : ni le compte ni
+    Ctrl+Tab ne les signalent."""
     with verrou:
         groupes = [(NOMS.get(g["group"], g["group"]), [x for r in g["roles"] for x in r["open"]])
-                   for g in equipe["groupes"]] + [("sans rôle", list(equipe["seules"]))]
-    return {x["sid"] for nom, xs in groupes for x in xs
-            if nom not in vue["projets"] and replie.get(nom, plie_par_defaut(nom, xs))}
+                   for g in equipe["groupes"]] + [(SANS_ROLE, list(equipe["seules"]))]
+    return {x["sid"] for nom, xs in groupes for x in xs if not suit(nom)}
 
 
 def a_voir_ici(x, cachees):
@@ -1332,9 +1352,8 @@ def lignes_equipe():
     """[(texte, attr, couleur, icone, action, badge)] : chaque projet avec ses rôles ouverts, ses rôles
     fermés repliés derrière « + n fermés » ; puis les sessions sans rôle.
 
-    Les projets en haut de la fenêtre (Entrée sur leur nom, ou clic droit) viennent d'abord, dépliés ;
-    les autres suivent, repliés, dans l'ordre de GET /team (une fenêtre focalisée sur un
-    groupe), sans le nombre de leurs questions. Un projet replié ne montre rien dessous, pas même ses sessions ouvertes
+    Les projets que la fenêtre suit viennent d'abord ; les autres ensuite, repliés, dans l'ordre de GET /team,
+    sans le nombre de leurs questions. Un projet replié ne montre rien dessous, pas même ses sessions ouvertes
     dans cette fenêtre."""
     with verrou:
         groupes = list(equipe["groupes"])
@@ -1346,13 +1365,11 @@ def lignes_equipe():
         nom = NOMS.get(g["group"], g["group"])
         roles = g["roles"]
         ouverts = [r for r in roles if r["open"]]
-        a_moi = nom in vue["projets"]
         tous = {k: sum(r["attend"][k] for r in roles) for k in ("open", "blocking")}
         sessions = [tmux_vps(x) for r in ouverts for x in r["open"]]
         plie = replie.get(nom, plie_par_defaut(nom, ouverts))
         tete = f"{'▸' if plie else '▾'} {nom} {len(ouverts)}/{len(roles)}"
-        # Une fenêtre qui suit des projets ne signale rien des autres.
-        signale = a_moi or not vue["projets"]
+        signale = suit(nom)
         presse = sum(r["urgent"]["count"] for r in roles) if plie else 0  # déplié, ses rôles le disent
         out.append((tete, curses.A_BOLD if signale else curses.A_BOLD | curses.A_DIM,
                     0, "", ("groupe", nom, bool(ouverts), sessions),
@@ -1388,9 +1405,10 @@ def lignes_equipe():
         if g["group"] is not None:
             out.append(nouvel)
     if seules:
-        nom = "sans rôle"
-        plie = replie.get(nom, bool(vue["projets"]))
-        out.append((f"{'▸' if plie else '▾'} {nom} {len(seules)}", curses.A_BOLD, 0, "",
+        nom = SANS_ROLE
+        plie = replie.get(nom, plie_par_defaut(nom, seules))
+        out.append((f"{'▸' if plie else '▾'} {nom} {len(seules)}",
+                    curses.A_BOLD if suit(nom) else curses.A_BOLD | curses.A_DIM, 0, "",
                     ("groupe", nom, True, [tmux_vps(x) for x in seules]), None))
         if not plie:
             out.extend(ligne_session(x.get("name") or x["sid"][:8], x, RIEN)
@@ -1479,12 +1497,16 @@ def choses_du_menu(action):
                 ("Archiver le rôle…", lambda: confirmer_archivage(action))]
     if action[0] == "groupe":
         choses = [("Ouvrir toutes ses sessions ici", lambda: ouvrir_projet(action))]
-        if action[1] in vue["projets"]:
-            choses.append(("Ne plus suivre dans la fenêtre", lambda: ne_plus_suivre(action)))
-        else:
-            choses.append(("Suivre dans cette fenêtre", lambda: mettre_en_haut(action[1])))
-            if vues_du_projet(action):
-                choses.append(("Fermer ses vues ici", lambda: fermer_vues(action)))
+        if not suit(action[1]):
+            choses.append(("Suivre aussi", lambda: suivre(action[1])))
+        if vue["tout"] or vue["projets"] != [action[1]]:
+            choses.append(("Ne suivre que lui", lambda: suivre_seul(action[1])))
+        if suit(action[1]):
+            choses.append(("Ne plus suivre", lambda: ne_plus_suivre(action)))
+        elif vues_du_projet(action):
+            choses.append(("Fermer ses vues ici", lambda: fermer_vues(action)))
+        if not vue["tout"]:
+            choses.append(("Suivre tous les projets", suivre_tout))
         choses.append(("Plier ou déplier (Espace)", lambda: plier(action)))
         with verrou:
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
@@ -1532,6 +1554,13 @@ def version(texte):
     return tuple(int(n) for n in re.findall(r"\d+", texte)) if texte else None
 
 
+def ce_qui_est_suivi():
+    """La ligne sous le titre : ce que suit la fenêtre."""
+    if vue["tout"]:
+        return "suit tous les projets"
+    return "suit : " + ", ".join(vue["projets"]) if vue["projets"] else "ne suit aucun projet (clic droit)"
+
+
 def dessiner(scr, lignes, choix, haut):
     scr.erase()
     h, w = scr.getmaxyx()
@@ -1564,16 +1593,18 @@ def dessiner(scr, lignes, choix, haut):
                 x += 2
             x += 1
     if not cherche["actif"]:
+        suivi = ce_qui_est_suivi()
+        scr.addnstr(1, 1, suivi if len(suivi) <= w - 2 else suivi[:max(0, w - 3)] + "…", w - 2, curses.A_DIM)
         cachees = rangees()
         toutes = [x for _, x in sessions_dans_l_ordre() if a_voir_ici(x, cachees)
-                  or not vue["projets"] and a_voir(x) and not masquee(x)]
+                  or vue["tout"] and a_voir(x) and not masquee(x)]
         n = sum(1 for x in toutes if a_voir_ici(x, cachees))
         if toutes:
-            # Une fenêtre focalisée sur des projets ne signale rien d'ailleurs.
+            # Une fenêtre qui a choisi ses projets ne signale rien d'ailleurs.
             ailleurs = f" · {len(toutes) - n} ailleurs" if len(toutes) > n else ""
-            scr.addnstr(1, 0, f" ● {n} t'attend{'ent' if n > 1 else ''} ici (Ctrl+Tab){ailleurs}", w - 1,
+            scr.addnstr(2, 0, f" ● {n} t'attend{'ent' if n > 1 else ''} ici (Ctrl+Tab){ailleurs}", w - 1,
                         curses.color_pair(2) | (curses.A_BOLD if n else curses.A_DIM))
-    visibles = h - 3
+    visibles = h - 4
     choix = max(0, min(choix, len(lignes) - 1))
     if choix < haut:
         haut = choix
@@ -1581,7 +1612,7 @@ def dessiner(scr, lignes, choix, haut):
         haut = choix - visibles + 1
     zones = []
     for k, (texte, attr, couleur, icone, action, comptes) in enumerate(lignes[haut:haut + visibles]):
-        y = 2 + k
+        y = 3 + k
         i = haut + k
         a = attr | (curses.A_REVERSE if i == choix else 0)
         scr.addnstr(y, 0, " " * (w - 1), w - 1, a)
@@ -1805,7 +1836,7 @@ def main(scr):
         elif k == ord(" ") and lignes:
             plier(lignes[choix][4])
         elif k in (10, 13, curses.KEY_ENTER) and lignes:
-            menu["y_ligne"] = next((y for y, i in zones if i == choix), 2)
+            menu["y_ligne"] = next((y for y, i in zones if i == choix), 3)
             agir(lignes[choix][4])
         elif k in (ord("n"), 20) and lignes:
             # n, ou Ctrl+Maj+T (la fenêtre l'envoie ici en Ctrl+T) : nouvel onglet dans ce projet, sur le serveur.
@@ -1817,7 +1848,7 @@ def main(scr):
         elif k == ord("?"):
             raccourcis()
         elif k == ord("m") and lignes:
-            ouvrir_menu(lignes[choix][4], next((y for y, i in zones if i == choix), 2))
+            ouvrir_menu(lignes[choix][4], next((y for y, i in zones if i == choix), 3))
         elif k == ord("x"):
             with verrou:
                 affichee = equipe.get("affichee")
@@ -1845,8 +1876,7 @@ def main(scr):
                         choix = i
                         action = lignes[i][4]
                         menu["y_ligne"] = y
-                        # Sur un projet, la flèche (▸ ▾) plie ou déplie ; le nom focalise la fenêtre sur lui.
-                        (plier if action and action[0] == "groupe" and mx <= 2 else agir)(action)
+                        agir(action)
         if lignes and choix != avant:
             choisie["cle"] = cles[min(choix, len(cles) - 1)]
             garder_choix()
