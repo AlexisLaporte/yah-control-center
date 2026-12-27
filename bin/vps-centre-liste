@@ -1027,19 +1027,30 @@ def plier(action):
         garder_choix()
 
 
-def plier_tout(action, suivis=False):
-    """Replie tous les projets s'il y en a un de déplié, sinon les déplie tous ; suivis : seulement ceux que la
-    fenêtre suit, les autres gardent leurs plis. Le choix reste sur le projet de la ligne."""
+def a_plier(suivis=False):
+    """(projets, replier) : tous les projets, ou seulement ceux que la fenêtre suit ; replier s'il y en a un de déplié."""
     with verrou:
         projets = {NOMS.get(g["group"], g["group"]): any(r["open"] for r in g["roles"]) for g in equipe["groupes"]}
         if equipe["seules"]:
             projets[SANS_ROLE] = True
     if suivis:
         projets = {nom: ouverts for nom, ouverts in projets.items() if suit(nom)}
-        if not projets:
-            dire("aucun projet suivi")
-            return
-    replier = not all(est_plie(nom, ouverts) for nom, ouverts in projets.items())
+    return projets, not all(est_plie(nom, ouverts) for nom, ouverts in projets.items())
+
+
+def libelle_plis(suivis=False):
+    """Ce que fera plier_tout, assez court pour tenir avec son raccourci dans une liste étroite."""
+    geste = "plier" if a_plier(suivis)[1] else "déplier"
+    return f"{geste.capitalize()} les suivis (Ctrl+Maj+Z)" if suivis else f"Tout {geste} (Ctrl+Maj+A)"
+
+
+def plier_tout(action, suivis=False):
+    """Replie tous les projets s'il y en a un de déplié, sinon les déplie tous ; suivis : seulement ceux que la
+    fenêtre suit, les autres gardent leurs plis. Le choix reste sur le projet de la ligne."""
+    projets, replier = a_plier(suivis)
+    if not projets:
+        dire("aucun projet suivi" if suivis else "aucun projet")
+        return
     replie.update(dict.fromkeys(projets, replier))
     nom = projet_de(action)
     if replier and nom in projets:
@@ -1641,18 +1652,18 @@ def choses_du_menu(action):
         else:
             choses.append(("Masquer (Ctrl+Maj+M)", lambda: masquer(s, True)))
         if s["machine"] in (TERMINAL, ICI):
-            choses.append(("Couper (reprenable, conversation gardée)", lambda: threading.Thread(
+            choses.append(("Couper (à reprendre plus tard)", lambda: threading.Thread(
                 target=arreter, args=(action[1], s), daemon=True).start()))
             if HELPER:
-                choses.append(("Redémarrer (charger un connecteur ajouté)", lambda: threading.Thread(
+                choses.append(("Redémarrer", lambda: threading.Thread(
                     target=redemarrer, args=([s],), daemon=True).start()))
         if s.get("role") and s["machine"] in (TERMINAL, ICI):
             autre = ICI if s["machine"] == TERMINAL else TERMINAL
             choses.append((f"Ouvrir sur {autre}", lambda: threading.Thread(
                 target=deplacer_ouverte, args=(action[1], s, autre), daemon=True).start()))
         if s.get("role"):
-            choses += [("Monter dans le projet (Ctrl+Maj+↑)", lambda: deplacer(action, -1)),
-                       ("Descendre dans le projet (Ctrl+Maj+↓)", lambda: deplacer(action, 1)),
+            choses += [("Monter le rôle (Ctrl+Maj+↑)", lambda: deplacer(action, -1)),
+                       ("Descendre le rôle (Ctrl+Maj+↓)", lambda: deplacer(action, 1)),
                        *gestes_role(action[1])]
         return choses
     if action[0] == "reprendre":
@@ -1675,9 +1686,9 @@ def choses_du_menu(action):
         if not vue["tout"]:
             choses.append(("Suivre tous les projets", suivre_tout))
         choses.append(("Plier ou déplier", lambda: plier(action)))
-        choses.append(("Tout plier ou déplier (Ctrl+Maj+A)", lambda: plier_tout(action)))
+        choses.append((libelle_plis(), lambda: plier_tout(action)))
         if not vue["tout"]:
-            choses.append(("Plier/déplier les suivis (Ctrl+Maj+Z)", lambda: plier_tout(action, suivis=True)))
+            choses.append((libelle_plis(suivis=True), lambda: plier_tout(action, suivis=True)))
         with verrou:
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
         if g and g["group"] is not None:
@@ -1743,8 +1754,8 @@ def menu_general(ligne):
                    ("Fermer sa vue (Ctrl+Maj+X)", fermer_vue)]
     if projet:
         choses.append((f"Projet « {projet[1]} » ▸", lambda: sous_menu(choses_du_menu(projet))))
-    choses += [("Plier/déplier les suivis (Ctrl+Maj+Z)", lambda: plier_tout(ligne, suivis=True)),
-               ("Tout plier ou déplier (Ctrl+Maj+A)", lambda: plier_tout(ligne))]
+    choses += [(libelle_plis(suivis=True), lambda: plier_tout(ligne, suivis=True)),
+               (libelle_plis(), lambda: plier_tout(ligne))]
     if not vue["tout"]:
         choses.append(("Suivre tous les projets", suivre_tout))
     choses += [("Reprendre une fenêtre fermée…", proposer_fenetres), ("Aide (F1)", raccourcis)]

@@ -13,7 +13,7 @@ moi=$(readlink -f "$0")
 ici=$(dirname "$moi")
 
 if [ "${1:-}" = --accueil ]; then
-  printf '\n  \e[2mChoisis une session dans la liste.\n\n  Une session déjà ouverte ici revient aussitôt :\n  elle garde sa connexion dans son onglet.\n\n  x dans la liste : fermer l’onglet (la session continue sur sa machine).\e[0m\n'
+  printf '\n  \e[2mChoisis une session dans la liste.\n\n  Une session déjà ouverte ici revient aussitôt :\n  elle garde sa connexion dans son onglet.\n\n  F2 : le menu de tous les gestes.\e[0m\n'
   exec sleep infinity
 fi
 
