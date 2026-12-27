@@ -20,22 +20,19 @@ masquées, fermées, chacune dans l'ordre des rôles.
 Une fenêtre suit tous les projets, ou seulement ceux choisis au menu (clic droit sur un projet) : « Ne suivre
 que lui », « Suivre aussi », « Ne plus suivre » (vues fermées, sessions intactes), « Suivre tous les projets ».
 Un projet suivi est en haut, en gras, compté ; les autres sont dessous, repliés, grisés, sans aucune alerte. La
-ligne sous le titre dit ce que la fenêtre suit. Seul le menu change le suivi : Entrée, Espace ou un clic sur un
+ligne sous le titre dit ce que la fenêtre suit. Seul le menu change le suivi : Entrée ou un clic sur un
 projet le plie ou le déplie, rien d'autre. « Ouvrir toutes ses sessions ici » ouvre chacune de ses sessions du
 serveur, et le suit.
 « + nouvel onglet », en bas de chaque projet : Claude dans le dossier du projet, sur le serveur (clic
-droit : sur ce poste ; raccourci Ctrl+Maj+T, ou n).
+droit : sur ce poste ; raccourci Ctrl+Maj+T).
 Au départ, un projet suivi qui a une session ouverte est déplié.
 
 La liste garde dans $XDG_RUNTIME_DIR, propre à la fenêtre, sa dernière lecture de yah et ce
 que la personne a choisi (ligne, plis, vue) : elle se relance d'elle-même quand son fichier change, sans
 rien perdre.
 
-Touches : ↑ ↓ (j k) choisir, Entrée ou clic, Espace plier, z tout plier ou déplier (Maj+Z : les projets suivis), Maj+↑ Maj+↓ session précédente ou
-suivante (aussi depuis la droite), Ctrl+Maj+↑ Ctrl+Maj+↓ (ou Ctrl+P Ctrl+N) monter ou descendre le
-rôle dans son projet (ordre gardé dans yah, le même sur /equipe), clic droit ou m le menu de la
-ligne, x fermer la vue affichée (la session continue), ? les raccourcis (bin/vps-raccourcis ; aussi F1), n nouvelle session Claude sur le serveur (dans le
-projet de la ligne ; aussi Ctrl+Maj+T). ▸ la session affichée,
+Touches : tout se fait depuis la session, à droite ; kitty envoie ici le geste (kitty/kitty.conf), et bin/vps-raccourcis
+en tient la liste. F2 ouvre le menu de tous les gestes. Dans la liste elle-même : ↑ ↓, Entrée, Échap et la souris. ▸ la session affichée,
 ▹ une session ouverte ici, hors de vue.
 """
 import curses
@@ -1024,7 +1021,7 @@ def cle(action):
 
 
 def plier(action):
-    """Replie ou déplie le projet de la ligne (Entrée, Espace ou un clic)."""
+    """Replie ou déplie le projet de la ligne (Entrée ou un clic)."""
     if action and action[0] == "groupe":
         replie[action[1]] = not est_plie(action[1], action[2])
         garder_choix()
@@ -1584,7 +1581,7 @@ def lignes_equipe():
     return [x for x in out if x]
 
 
-cherche = {"actif": False, "texte": ""}  # « aller sur » : / ou Ctrl+Maj+F, puis quelques lettres
+cherche = {"actif": False, "texte": ""}  # « aller sur » : Ctrl+Maj+F, puis quelques lettres
 
 
 def simple(texte):
@@ -1622,7 +1619,8 @@ def resultats():
     return [t for _, t in sorted(ouvertes, key=lambda p: p[0])] + [t for _, t in sorted(fermees, key=lambda p: p[0])]
 
 
-menu = {"choses": [], "y": 0, "choix": 0, "zones": []}  # le menu du clic droit, ouvert s'il a des choses
+menu = {"choses": [], "y": 0, "choix": 0, "zones": [], "retour": False}
+# Le menu du clic droit, ou celui de F2, ouvert s'il a des choses ; retour : rendre ensuite le focus à la session.
 
 
 def choses_du_menu(action):
@@ -1653,7 +1651,9 @@ def choses_du_menu(action):
             choses.append((f"Ouvrir sur {autre}", lambda: threading.Thread(
                 target=deplacer_ouverte, args=(action[1], s, autre), daemon=True).start()))
         if s.get("role"):
-            choses += gestes_role(action[1])
+            choses += [("Monter dans le projet (Ctrl+Maj+↑)", lambda: deplacer(action, -1)),
+                       ("Descendre dans le projet (Ctrl+Maj+↓)", lambda: deplacer(action, 1)),
+                       *gestes_role(action[1])]
         return choses
     if action[0] == "reprendre":
         autre = ICI if action[2]["machine"] == TERMINAL else TERMINAL
@@ -1674,10 +1674,10 @@ def choses_du_menu(action):
             choses.append(("Fermer ses vues ici", lambda: fermer_vues(action)))
         if not vue["tout"]:
             choses.append(("Suivre tous les projets", suivre_tout))
-        choses.append(("Plier ou déplier (Espace)", lambda: plier(action)))
-        choses.append(("Tout plier ou déplier (z)", lambda: plier_tout(action)))
+        choses.append(("Plier ou déplier", lambda: plier(action)))
+        choses.append(("Tout plier ou déplier (Ctrl+Maj+A)", lambda: plier_tout(action)))
         if not vue["tout"]:
-            choses.append(("Plier ou déplier les suivis (Maj+Z)", lambda: plier_tout(action, suivis=True)))
+            choses.append(("Plier/déplier les suivis (Ctrl+Maj+Z)", lambda: plier_tout(action, suivis=True)))
         with verrou:
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
         if g and g["group"] is not None:
@@ -1703,6 +1703,52 @@ def ouvrir_menu(action, y):
     menu.update(choses=choses_du_menu(action), y=y, choix=0, zones=[])
     if not menu["choses"]:
         dire("rien à faire sur cette ligne")
+
+
+def chercher():
+    cherche.update(actif=True, texte="")
+
+
+def fermer_vue():
+    """Ferme la vue affichée ; la session continue."""
+    with verrou:
+        affichee = equipe.get("affichee")
+    fermer(affichee) if affichee and affichee != "accueil" else dire("l'accueil reste ouvert")
+
+
+def aller_voisine(pas):
+    """Maj+↑ (pas -1) ou Maj+↓ (1) : la session précédente ou suivante de la liste, aussitôt affichée."""
+    lignes = lignes_a_afficher()
+    cles = [cle(x[4]) for x in lignes]
+    i = roulement(lignes, cles.index(choisie["cle"]) if choisie["cle"] in cles else 0, pas)
+    if i is not None:
+        choisie["cle"] = cles[i]
+        garder_choix()
+        agir(lignes[i][4])
+
+
+def menu_general(ligne):
+    """F2 : tous les gestes, ceux de la session affichée et de son projet en sous-menus. Sans session affichée, le
+    projet est celui de la ligne choisie."""
+    ici = next((("session", n, x) for n, x in sessions_dans_l_ordre() if est_affichee(x)), None)
+    projet = (projet_de(ici) or SANS_ROLE) if ici else projet_de(ligne)
+    projet = next((x[4] for x in lignes_equipe() if x[4] and x[4][:2] == ("groupe", projet)), None)
+    choses = [("Trouver une session (Ctrl+Maj+F)", chercher),
+              ("Session qui t'attend (Ctrl+Tab)", lambda: suivante_a_voir(1)),
+              ("Session précédente (Maj+↑)", lambda: aller_voisine(-1)),
+              ("Session suivante (Maj+↓)", lambda: aller_voisine(1)),
+              ("Nouvelle session (Ctrl+Maj+T)", lambda: nouvelle_ici(ici or ligne))]
+    if ici:
+        choses += [(f"Session « {ici[1]} » ▸", lambda: sous_menu(choses_du_menu(ici))),
+                   ("Fermer sa vue (Ctrl+Maj+X)", fermer_vue)]
+    if projet:
+        choses.append((f"Projet « {projet[1]} » ▸", lambda: sous_menu(choses_du_menu(projet))))
+    choses += [("Plier/déplier les suivis (Ctrl+Maj+Z)", lambda: plier_tout(ligne, suivis=True)),
+               ("Tout plier ou déplier (Ctrl+Maj+A)", lambda: plier_tout(ligne))]
+    if not vue["tout"]:
+        choses.append(("Suivre tous les projets", suivre_tout))
+    choses += [("Reprendre une fenêtre fermée…", proposer_fenetres), ("Aide (F1)", raccourcis)]
+    menu.update(choses=choses, choix=0, zones=[], y=2, y_ligne=2, retour=True)
 
 
 def dessiner_menu(scr, h, w):
@@ -1815,8 +1861,8 @@ def dessiner(scr, lignes, choix, haut):
         scr.addnstr(h - 1, 1, "Entrée : y aller · ↑↓ · Échap : annuler", w - 2, curses.A_DIM)
     else:
         # L'aide (bin/vps-raccourcis), puis la légende, avec les mots du lexique.
-        scr.addnstr(h - 1, 1, "? aide", w - 2, curses.A_BOLD)
-        x = 9
+        scr.addnstr(h - 1, 1, "F1 aide  F2 menu", w - 2, curses.A_BOLD)
+        x = 19
         for signe, paire, mot in (("●", 3, "au travail"), ("●", 2, "t'attend"), ("●", 5, "rien de neuf"),
                                   ("↺", 0, "reprendre")):
             if x + len(mot) + 3 >= w:
@@ -1957,9 +2003,9 @@ def main(scr):
         if menu["choses"]:
             # Menu ouvert : ↑ ↓ Entrée ou clic choisissent, Échap ou un clic ailleurs le ferment.
             geste = None
-            if k in (curses.KEY_DOWN, ord("j")):
+            if k == curses.KEY_DOWN:
                 menu["choix"] = min(menu["choix"] + 1, len(menu["choses"]) - 1)
-            elif k in (curses.KEY_UP, ord("k")):
+            elif k == curses.KEY_UP:
                 menu["choix"] = max(menu["choix"] - 1, 0)
             elif k in (10, 13, curses.KEY_ENTER):
                 geste = menu["choses"][menu["choix"]][1]
@@ -1977,22 +2023,24 @@ def main(scr):
             if geste:
                 menu["choses"] = []
                 geste()
+                if cherche["actif"]:
+                    menu["retour"] = False  # la recherche garde le focus, et le rend elle-même
+                    choix, haut = 0, 0
+            if menu["retour"] and not menu["choses"]:
+                menu["retour"] = False
+                revenir_a_droite()
             continue
-        if k in (curses.KEY_DOWN, ord("j")):
+        if k == curses.KEY_DOWN:
             choix = voisine(lignes, choix, 1)
-        elif k in (curses.KEY_UP, ord("k")):
+        elif k == curses.KEY_UP:
             choix = voisine(lignes, choix, -1)
         elif k in (curses.KEY_SR, curses.KEY_SF) and lignes:
-            # Maj+↑ / Maj+↓ : la session précédente ou suivante de la liste, aussitôt affichée. La fenêtre
-            # du centre envoie ces touches ici même quand le terminal de droite a le focus (bin/vps-centre).
-            i = roulement(lignes, choix, -1 if k == curses.KEY_SR else 1)
-            if i is not None:
-                choix = i
-                agir(lignes[i][4])
-        elif k in (ord("h"), 7) and lignes:
-            # Ctrl+Maj+M (la fenêtre l'envoie ici en Ctrl+G) : masquer la session affichée, h : celle de la
-            # ligne ; ou la démasquer. Masquer celle qu'on voit passe à la suivante, comme Maj+↓.
-            i = choix if k == ord("h") else next(
+            # Maj+↑ / Maj+↓ ; comme les gestes qui suivent, kitty l'envoie ici où que soit le focus (kitty/kitty.conf).
+            aller_voisine(-1 if k == curses.KEY_SR else 1)
+            continue
+        elif k == 7 and lignes:
+            # Ctrl+Maj+M : masquer la session affichée et passer à la suivante, comme Maj+↓ ; ou la démasquer.
+            i = next(
                 (i for i, x in enumerate(lignes) if (x[4] or ("",))[0] == "session" and est_affichee(x[4][2])), None)
             if i is None or (lignes[i][4] or ("",))[0] != "session":
                 dire("pas de session à masquer ici")
@@ -2010,42 +2058,36 @@ def main(scr):
                 agir(lignes[suite][4])
                 continue
         elif k in (11, 12):
-            # Ctrl+Tab / Ctrl+Maj+Tab (la fenêtre les envoie ici en Ctrl+K / Ctrl+L, bin/vps-centre).
+            # Ctrl+Tab / Ctrl+Maj+Tab.
             suivante_a_voir(1 if k == 11 else -1)
         elif k in (16, 14) and lignes:
-            # Ctrl+Maj+↑ / Ctrl+Maj+↓ (la fenêtre les envoie ici en Ctrl+P / Ctrl+N, bin/vps-centre) : le
-            # rôle de la ligne monte ou descend dans son projet, ordre gardé dans yah.
+            # Ctrl+Maj+↑ / Ctrl+Maj+↓ : le rôle de la ligne monte ou descend dans son projet, ordre gardé dans yah.
             deplacer(lignes[choix][4], -1 if k == 16 else 1)
-        elif k == ord(" ") and lignes:
-            plier(lignes[choix][4])
-        elif k in (ord("z"), ord("Z")) and lignes:
-            plier_tout(lignes[choix][4], suivis=k == ord("Z"))
+        elif k in (1, 2) and lignes:
+            # Ctrl+Maj+A : tous les projets ; Ctrl+Maj+Z : ceux que la fenêtre suit.
+            plier_tout(lignes[choix][4], suivis=k == 2)
             continue
         elif k in (10, 13, curses.KEY_ENTER) and lignes:
             menu["y_ligne"] = next((y for y, i in zones if i == choix), 3)
             agir(lignes[choix][4])
-        elif k in (ord("n"), 20) and lignes:
-            # n, ou Ctrl+Maj+T (la fenêtre l'envoie ici en Ctrl+T) : nouvel onglet dans ce projet, sur le serveur.
+        elif k == 20 and lignes:  # Ctrl+Maj+T
             nouvelle_ici(lignes[choix][4])
-        elif k in (ord("/"), 6):
-            # / ou Ctrl+Maj+F (la fenêtre l'envoie ici en Ctrl+F) : aller sur une session en tapant son nom.
-            cherche.update(actif=True, texte="")
+        elif k == 6:  # Ctrl+Maj+F
+            chercher()
             choix, haut = 0, 0
-        elif k == ord("?"):
-            raccourcis()
-        elif k == ord("m") and lignes:
-            ouvrir_menu(lignes[choix][4], next((y for y, i in zones if i == choix), 3))
-        elif k == ord("x"):
-            with verrou:
-                affichee = equipe.get("affichee")
-            fermer(affichee) if affichee and affichee != "accueil" else dire("l'accueil reste ouvert")
+        elif k == 21:  # F2
+            menu_general(lignes[choix][4] if lignes else None)
+        elif k == 24:  # Ctrl+Maj+X
+            fermer_vue()
         elif k == curses.KEY_MOUSE:
             try:
                 _, mx, my, _, b = curses.getmouse()
             except curses.error:
                 continue
             if b & curses.BUTTON1_PRESSED and my == scr.getmaxyx()[0] - 1 and mx < 8:
-                raccourcis()  # « ? aide », en bas à gauche
+                raccourcis()  # « F1 aide », en bas à gauche
+            elif b & curses.BUTTON1_PRESSED and my == scr.getmaxyx()[0] - 1 and mx < 18:
+                menu_general(lignes[choix][4] if lignes else None)  # « F2 menu », à côté
             elif b & curses.BUTTON3_PRESSED:
                 # Clic droit : le menu de la ligne.
                 for y, i in zones:

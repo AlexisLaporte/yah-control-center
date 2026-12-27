@@ -66,30 +66,13 @@ EOF
 # par leur classe.
 # Contrôle à distance par la seule socket (KITTY_LISTEN_ON) : sinon une séquence affichée par une session
 # du serveur pourrait piloter kitty, donc lancer un programme sur ce poste.
-# Maj+↑ / Maj+↓, où que soit le focus : la session précédente ou suivante de la liste ;
-# Ctrl+Tab / Ctrl+Maj+Tab : la session « à voir » suivante ou précédente (un tour fini depuis la
-# dernière vue) ; Ctrl+Maj+↑ / Ctrl+Maj+↓ y montent ou descendent le rôle dans son projet ;
-# Ctrl+Maj+T, comme dans kitty, ouvre un nouvel onglet (une session Claude) dans le projet de la ligne ; Ctrl+Maj+F
-# « aller sur » une session en tapant son nom (à la place de move_window_forward, qui
-# intervertirait la liste et la session ; « ; » sépare les actions de combine, « : » couperait
-# var:centre=liste). Dans l'action,
-# Ctrl+Maj+S : le focus sur la liste. « \\x1b » : kitty la découpe comme un shell, qui mange une barre oblique. Les onglets cachés
+# Les raccourcis sont dans kitty/kitty.conf ; ici, ceux qui ont besoin du dossier du centre. Les onglets cachés
 # (où attendent les sessions hors de vue) prennent la même disposition, donc la même taille.
 KITTY_CONFIG_DIRECTORY="$ici/../kitty" setsid -f kitty --class vps-centre --title "Sessions $machine" \
   --config "$ici/../kitty/kitty.conf" \
   -o 'enabled_layouts=tall:bias=18;full_size=1' -o tab_bar_min_tabs=1000 \
   -o allow_remote_control=socket-only \
   -o "map ctrl+v launch --type=background --allow-remote-control '$ici/vps-coller'" \
-  -o 'map shift+up remote_control send-text --match var:centre=liste \\x1b[1;2A' \
-  -o 'map shift+down remote_control send-text --match var:centre=liste \\x1b[1;2B' \
-  -o 'map ctrl+shift+up remote_control send-text --match var:centre=liste \\x10' \
-  -o 'map ctrl+shift+down remote_control send-text --match var:centre=liste \\x0e' \
-  -o 'map ctrl+shift+t remote_control send-text --match var:centre=liste \\x14' \
-  -o 'map ctrl+tab remote_control send-text --match var:centre=liste \\x0b' \
-  -o 'map ctrl+shift+tab remote_control send-text --match var:centre=liste \\x0c' \
-  -o 'map ctrl+shift+s remote_control focus-window --match var:centre=liste' \
   -o "map f1 launch --type=background '$ici/vps-raccourcis'" \
-  -o 'map ctrl+shift+m remote_control send-text --match var:centre=liste \\x07' \
-  -o 'map ctrl+shift+f combine ; remote_control focus-window --match var:centre=liste ; remote_control send-text --match var:centre=liste \\x06' \
   --session "$session" >/dev/null 2>&1
 (sleep 10; rm -f "$session") >/dev/null 2>&1 &

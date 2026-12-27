@@ -56,15 +56,20 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 |---|---|
 | Ctrl+Tab, Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente |
 | Maj+↑, Maj+↓ | session précédente ou suivante |
-| Ctrl+Maj+S | aller à la liste |
-| Ctrl+Maj+F | aller à une session par son nom |
-| Ctrl+Maj+M | masquer la session affichée et passer à la suivante, ou la démasquer |
+| Ctrl+Maj+F | trouver une session par son nom |
 | Ctrl+Maj+T | nouvelle session dans le projet |
+| Ctrl+Maj+X | fermer la vue ; la session continue |
+| Ctrl+Maj+M | masquer la session affichée et passer à la suivante, ou la démasquer |
+| Ctrl+Maj+↑, Ctrl+Maj+↓ | monter ou descendre le rôle dans son projet |
+| Ctrl+Maj+Z | plier les projets suivis ; s'ils le sont tous, les déplier |
+| Ctrl+Maj+A | la même chose, pour tous les projets |
+| F2 | le menu : tout ce qui se fait ici, dont ce qui n'a pas de raccourci |
+| clic droit dans la liste | le menu de la ligne |
 | Ctrl+V | coller, images comprises |
-| `z` dans la liste | plier tous les projets ; s'ils le sont tous, les déplier |
-| Maj+Z dans la liste | la même chose, pour les seuls projets suivis |
-| F1, ou `?` dans la liste | tous les raccourcis |
-| clic droit, ou `m` | le menu de la ligne |
+| F1 | tous les raccourcis |
+
+Tout marche depuis la session. Les raccourcis sont dans `kitty/kitty.conf` ; une fenêtre déjà ouverte les relit avec
+Ctrl+Maj+F5.
 
 ## Le presse-papiers
 
