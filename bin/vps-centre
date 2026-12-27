@@ -5,6 +5,7 @@
 # serveur. Une fenêtre par groupe de travail, par exemple. Sans session, l'accueil est à droite.
 #
 # Usage : vps-centre                 la fenêtre
+#         vps-centre --reprendre ID  (interne) la fenêtre, à la place de la fenêtre fermée ID
 #         vps-centre --accueil       (interne) la droite de l'onglet d'accueil
 #         vps-centre --attache NOM   (interne) la session tmux NOM du serveur, en direct
 set -euo pipefail
@@ -46,12 +47,18 @@ if [ "${1:-}" = --attache ]; then
   done
 fi
 
+reprendre=
+if [ "${1:-}" = --reprendre ]; then
+  [[ ${2:-} =~ ^[0-9]+$ ]] || exit 2
+  reprendre="--reprendre $2"
+fi
+
 machine=$("$ici/reglages.py" serveur.machine)  # avant d'ouvrir : un réglage absent se dit ici
 id=$(date +%s%N | tail -c 10)
 session=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/vps-centre-XXXXXX.kitty")
 cat >"$session" <<EOF
 layout tall:bias=18;full_size=1
-launch --var centre=liste --title "Sessions" $ici/vps-centre-liste $id
+launch --var centre=liste --title "Sessions" $ici/vps-centre-liste $id $reprendre
 launch --var centre=terminal --var centre_session=accueil $moi --accueil
 focus
 EOF

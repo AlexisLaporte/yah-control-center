@@ -39,6 +39,7 @@ projet de la ligne ; aussi Ctrl+Maj+T). ▸ la session affichée,
 ▹ une session ouverte ici, hors de vue.
 """
 import curses
+import datetime
 import fcntl
 import json
 import os
@@ -68,9 +69,9 @@ PARTAGE = os.path.join(RUN, f"vps-centre-{ID}.team.json")  # dernière lecture d
 CHOIX = os.path.join(RUN, f"vps-centre-{ID}.choix.json")  # ligne choisie, groupes repliés
 
 ETAT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "vps-centre")
-# Ce que chaque fenêtre a choisi (projets en haut, plis), gardé après sa fermeture : une fenêtre
-# rouverte reprend celui de la dernière fenêtre fermée (rouverte après un plantage, elle avait
-# tout oublié). JOURNAL : les plantages de la liste.
+# Ce que chaque fenêtre a choisi (projets en haut, plis) et la session qu'elle affichait, gardés après sa
+# fermeture : au lancement, le centre propose de les reprendre. La date du fichier est celle où la fenêtre a été
+# vue ouverte pour la dernière fois (garder_vivante). JOURNAL : les plantages de la liste.
 FENETRES = os.path.join(ETAT, "fenetres")
 JOURNAL = os.path.join(ETAT, "plantages.log")
 
@@ -87,6 +88,9 @@ fermes = {}  # groupe -> True quand la personne a déplié ses rôles fermés
 vue = {"tout": True, "projets": []}  # la fenêtre suit tous les projets, ou seulement ceux de la liste (peut-être aucun)
 choisie = {"cle": "", "vu": 0.0}  # la ligne choisie (sa clé), et la date du fichier CHOIX déjà lu
 message = {"texte": "", "jusqua": 0}
+# affichee : {nom, sid} de la session du serveur à droite, ou None ; session : celle d'une fenêtre reprise, à
+# remettre à droite ; date : la dernière écriture dans FENETRES.
+reprise = {"affichee": None, "session": None, "date": 0.0}
 
 
 # ---- yah -------------------------------------------------------------------------------------
@@ -298,11 +302,35 @@ def lire_yah():
 
 def garder_choix():
     """Ce que la personne a choisi, pour les listes des autres onglets, et pour une fenêtre rouverte."""
-    d = {"cle": choisie["cle"], "replie": replie, "fermes": fermes, "vue": vue}
-    ecrire(CHOIX, d)
+    ecrire(CHOIX, {"cle": choisie["cle"], "replie": replie, "fermes": fermes, "vue": vue})
     choisie["vu"] = os.stat(CHOIX).st_mtime
+    garder_fenetre()
+
+
+def garder_fenetre():
+    """L'état de cette fenêtre, pour la reprendre après sa fermeture : ses choix et la session du serveur affichée."""
+    with verrou:
+        nom = equipe.get("affichee")
+        lue = bool(equipe["groupes"])
+    if lue and not reprise["session"]:  # avant : la session à remettre n'est pas encore affichée
+        s = next((x for _, x in sessions_dans_l_ordre() if tmux_vps(x) == nom), None) if nom else None
+        reprise["affichee"] = {"nom": nom, "sid": s["sid"]} if s else None
     os.makedirs(FENETRES, exist_ok=True)
-    ecrire(os.path.join(FENETRES, f"{ID}.json"), d)
+    ecrire(os.path.join(FENETRES, f"{ID}.json"), {"cle": choisie["cle"], "replie": replie, "fermes": fermes, "vue": vue,
+                                                 "affichee": reprise["affichee"]})
+    reprise["date"] = time.monotonic()
+
+
+def garder_vivante():
+    """Toutes les 30 s : les fenêtres se proposent ainsi dans l'ordre de leur fermeture. Une fenêtre où rien
+    n'a été choisi ni affiché n'est pas gardée."""
+    if time.monotonic() - reprise["date"] < 30:
+        return
+    reprise["date"] = time.monotonic()
+    with verrou:
+        affichee = equipe.get("affichee") not in (None, "accueil")
+    if affichee or os.path.exists(os.path.join(FENETRES, f"{ID}.json")):
+        garder_fenetre()
 
 
 def listes():
@@ -323,29 +351,94 @@ def listes():
     return trouvees
 
 
-def heriter_choix():
-    """Une fenêtre neuve reprend le choix de la dernière fenêtre fermée (celle dont aucune liste ne
-    tourne plus), qui n'est ensuite plus proposée à une autre ; les choix de plus de 30 jours partent."""
-    if os.path.exists(CHOIX) or not os.path.isdir(FENETRES):
+def fermees():
+    """[(date, identifiant, état)] des fenêtres fermées (aucune liste n'y tourne plus), la dernière fermée
+    d'abord ; celles de plus de 30 jours partent."""
+    vivantes = {i for i, _ in listes()} | {ID}
+    trouvees = []
+    for nom in os.listdir(FENETRES) if os.path.isdir(FENETRES) else []:
+        id_, chemin = nom.removesuffix(".json"), os.path.join(FENETRES, nom)
+        if not re.fullmatch(r"[0-9]+\.json", nom) or id_ in vivantes:
+            continue
+        try:
+            date = os.path.getmtime(chemin)
+            if time.time() - date > 30 * 86400:
+                os.remove(chemin)
+                continue
+            with open(chemin) as f:
+                trouvees.append((date, id_, json.load(f)))
+        except (OSError, ValueError):  # reprise par une autre fenêtre entre-temps, ou abîmée
+            continue
+    return sorted(trouvees, key=lambda x: x[0], reverse=True)
+
+
+def reprendre_fenetre(id_):
+    """Cette fenêtre devient la fenêtre fermée id_ : ses projets, ses plis, puis la session qu'elle affichait. Son
+    fichier change de nom : aucune autre fenêtre ne peut la reprendre aussi, et rien n'est perdu si celle-ci se ferme."""
+    chemin = os.path.join(FENETRES, f"{ID}.json")
+    try:
+        os.rename(os.path.join(FENETRES, f"{id_}.json"), chemin)
+        with open(chemin) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        dire("fenêtre déjà reprise ailleurs")
         return
-    vivantes = {i for i, _ in listes()}
-    anciennes = []
-    for nom in os.listdir(FENETRES):
-        chemin = os.path.join(FENETRES, nom)
-        if time.time() - os.path.getmtime(chemin) > 30 * 86400:
-            os.remove(chemin)
-        elif nom.removesuffix(".json") not in vivantes | {ID}:
-            anciennes.append(chemin)
-    if anciennes:
-        derniere = max(anciennes, key=os.path.getmtime)
-        # Copie puis effacement : FENETRES (~/.local/state) et CHOIX ($XDG_RUNTIME_DIR) ne sont
-        # pas sur le même disque, os.replace y échoue.
-        with open(derniere) as f:
-            contenu = f.read()
-        with open(CHOIX + ".tmp", "w") as f:
-            f.write(contenu)
-        os.replace(CHOIX + ".tmp", CHOIX)
-        os.remove(derniere)
+    reprise.update(affichee=d.get("affichee"), session=d.get("affichee"))
+    ecrire(CHOIX, {k: d[k] for k in ("cle", "replie", "fermes", "vue") if k in d})
+    reprendre_choix()
+
+
+def remettre_session():
+    """La session que la fenêtre reprise affichait, dès que yah est lu : retrouvée par sa conversation, son nom
+    tmux a pu changer. Fermée depuis, elle n'est pas relancée : c'est à la personne de le faire (↺)."""
+    with verrou:
+        if not reprise["session"] or not equipe["groupes"] or equipe["erreur"]:
+            return
+    voulue, reprise["session"] = reprise["session"], None
+    s = next((x for _, x in sessions_dans_l_ordre() if x["sid"] == voulue["sid"] and tmux_vps(x)), None)
+    if s:
+        ouvrir(tmux_vps(s))
+    else:
+        reprise["affichee"] = None
+        dire(f"{voulue['nom']} : fermée depuis, à reprendre dans la liste")
+
+
+def libelle_fenetre(date, d):
+    """« projet · session affichée · hier 9:09 »."""
+    v = d.get("vue", {})
+    projets = v.get("projets", [])
+    quoi = "tous les projets" if v.get("tout", not projets) else ", ".join(projets) or "aucun projet"
+    jours = (datetime.date.today() - datetime.date.fromtimestamp(date)).days
+    t = time.localtime(date)
+    quand = {0: "", 1: "hier "}.get(jours, time.strftime("%d/%m ", t)) + f"{t.tm_hour}:{t.tm_min:02}"
+    return " · ".join(x for x in (quoi, (d.get("affichee") or {}).get("nom"), quand) if x)
+
+
+def rouvrir_fenetre(id_):
+    """La fenêtre fermée id_, dans une fenêtre à elle."""
+    subprocess.Popen([ACCUEIL[0], "--reprendre", id_], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **DETACHE)
+
+
+def proposer_fenetres(ici=False):
+    """Le menu des fenêtres fermées. « Les rouvrir toutes » : celles fermées dans les 3 jours avant la dernière. Chacune
+    a sa fenêtre ; au lancement (ici), la première prend celle-ci, encore vide. Échap : les autres restent proposées."""
+    f = fermees()[:8]
+    if not f:
+        dire("aucune fenêtre à reprendre")
+        return
+    ensemble = [i for date, i, _ in f if f[0][0] - date < 3 * 86400]
+
+    def toutes():
+        premiere(ensemble[0])
+        for i in ensemble[1:]:
+            rouvrir_fenetre(i)
+    premiere = reprendre_fenetre if ici else rouvrir_fenetre
+    choses = [(libelle_fenetre(date, d), lambda i=i: premiere(i)) for date, i, d in f]
+    if len(ensemble) > 1:
+        choses.insert(0, (f"Les rouvrir toutes ({len(ensemble)})", toutes))
+    if ici:
+        choses.append(("Fenêtre neuve", lambda: None))
+    menu.update(choses=choses, choix=0, zones=[], y=3)
 
 
 def reprendre_choix():
@@ -1512,6 +1605,7 @@ def choses_du_menu(action):
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
         if g and g["group"] is not None:
             choses.append(("Nouvel onglet dans le projet", lambda: nouvelle_ici(action)))
+            choses.append(("Reprendre une fenêtre fermée…", proposer_fenetres))
             choses.append(("Rouvrir un rôle archivé…", lambda: rouvrir_archive(action)))
         ouvertes = [x for r in (g or {}).get("roles", []) for x in r.get("open", [])]
         if ouvertes and HELPER:
@@ -1723,9 +1817,21 @@ def main(scr):
     threading.Thread(target=lire_yah, daemon=True).start()
     threading.Thread(target=veiller, daemon=True).start()
     threading.Thread(target=distant, args=(TERMINAL, "true"), daemon=True).start()
-    reprendre_choix()
+    if os.path.exists(CHOIX):  # la liste s'est relancée d'elle-même : même fenêtre
+        reprendre_choix()
+        try:
+            with open(os.path.join(FENETRES, f"{ID}.json")) as f:
+                reprise["affichee"] = json.load(f).get("affichee")
+        except (OSError, ValueError):
+            pass
+    elif sys.argv[2:3] == ["--reprendre"]:
+        reprendre_fenetre(sys.argv[3])
+    elif fermees():
+        proposer_fenetres(ici=True)
     choix, haut = 0, 0
     while True:
+        remettre_session()
+        garder_vivante()
         # La ligne choisie suit sa clé (les lignes bougent avec yah) et le choix fait dans un autre onglet.
         lignes = lignes_a_afficher()
         cles = [cle(x[4]) for x in lignes]
@@ -1884,7 +1990,6 @@ def main(scr):
 
 if __name__ == "__main__":
     os.environ.setdefault("ESCDELAY", "25")  # Échap ferme le menu tout de suite
-    heriter_choix()
     if os.environ.pop("VPS_CENTRE_PLANTAGE", None):
         dire(f"la liste a planté et redémarré : {JOURNAL}")
     debut = time.time()

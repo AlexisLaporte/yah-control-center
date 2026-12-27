@@ -48,6 +48,10 @@ projet : « Ne suivre que lui », « Suivre aussi », « Ne plus suivre », « S
 en haut, en gras, avec ses alertes ; les autres sont dessous, repliés, grisés, sans alerte. Un clic simple sur un projet
 le plie ou le déplie, sans changer ce que la fenêtre suit.
 
+Au lancement, le centre propose les fenêtres fermées, la dernière d'abord : une seule, ou « Les rouvrir toutes » (celles
+fermées dans les 3 jours avant la dernière). Chacune retrouve ses projets et la session du serveur qu'elle affichait, si elle
+tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fenêtre fermée… », y revient.
+
 | Touche | Effet |
 |---|---|
 | Ctrl+Tab, Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente |
