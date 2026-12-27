@@ -81,7 +81,8 @@ TERMINAL = reglages.lire("serveur.machine")  # la machine que montre le terminal
 SSH = {TERMINAL: reglages.lire("serveur.ssh")}  # machine -> alias ssh, pour les gestes à distance
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
-equipe = {"groupes": [], "seules": [], "machines": [], "erreur": "", "onglets": {}}
+equipe = {"groupes": [], "seules": [], "machines": [], "erreur": "", "onglets": {},
+          "anciens": {}}  # anciens : rôle renommé -> ses anciens noms
 verrou = threading.Lock()
 replie = {}  # groupe -> True/False, choisi par la personne ; absent : déplié s'il a une session ouverte
 fermes = {}  # groupe -> True quand la personne a déplié ses rôles fermés
@@ -267,6 +268,13 @@ def relire():
         afficher("accueil", ACCUEIL)
 
 
+def anciens_noms(groupes):
+    """{rôle renommé: ses anciens noms}, sans ceux qu'un autre rôle porte aujourd'hui."""
+    roles = [r for g in groupes for r in g["roles"]]
+    pris = {r["role"] for r in roles}
+    return {r["role"]: sorted(set(r["formerNames"]) - pris) for r in roles if r["formerNames"]}
+
+
 def lire_yah():
     """Une seule liste de la fenêtre relit yah toutes les 3 s (verrou) ; toutes reprennent sa lecture."""
     verrou_fichier = open(PARTAGE + ".verrou", "a")
@@ -293,7 +301,7 @@ def lire_yah():
                 with open(PARTAGE) as f:
                     d = json.load(f)
                 with verrou:
-                    equipe.update(d)
+                    equipe.update(d, anciens=anciens_noms(d["groupes"]))
                 vu = date
         except (OSError, ValueError):
             pass
@@ -1240,8 +1248,13 @@ MASQUEES = os.path.join(ETAT, "masquees.json")  # commun aux fenêtres : [rôle,
 masquees_lues = {"date": None, "cles": set()}
 
 
-def cle_masque(s):
-    return s.get("role") or f"sid:{s['sid']}"
+def cles_masque(s):
+    """Sous quoi la session a pu être masquée : son rôle, ses anciens noms s'il a été renommé ; sans rôle, son sid."""
+    role = s.get("role")
+    if not role:
+        return {f"sid:{s['sid']}"}
+    with verrou:
+        return {role, *equipe["anciens"].get(role, [])}
 
 
 def masquees():
@@ -1257,13 +1270,13 @@ def masquees():
 
 
 def masquee(s):
-    return cle_masque(s) in masquees()
+    return not masquees().isdisjoint(cles_masque(s))
 
 
 def masquer(s, oui):
     """Sort la session du roulement (Maj+↑↓) et la range, grisée, sous les visibles ; ou l'y remet. Le
-    rôle est retenu, pas la session : son prochain tmux reste masqué."""
-    cles = masquees() | {cle_masque(s)} if oui else masquees() - {cle_masque(s)}
+    rôle est retenu, pas la session : son prochain tmux reste masqué, même si le rôle est renommé."""
+    cles = masquees() | cles_masque(s) if oui else masquees() - cles_masque(s)
     os.makedirs(ETAT, exist_ok=True)
     ecrire(MASQUEES, sorted(cles))
 
