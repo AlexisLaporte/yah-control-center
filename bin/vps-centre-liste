@@ -514,18 +514,32 @@ def dossier_tmux(cwd):
     return cwd[:-1] + "\\;" if cwd.endswith(";") else cwd
 
 
-def creer(nom, cwd, commande):
-    """Une session tmux nouvelle sur le serveur (nom libre suivant si pris), puis ouverte dans un onglet."""
+def creer(nom, cwd, commande, sid=None):
+    """Une session tmux nouvelle sur le serveur (nom libre suivant si pris), puis ouverte dans un onglet. Avec sid, la
+    conversation qu'elle reprend : si un processus la tient déjà, c'est sa session tmux qui s'ouvre, jamais une
+    seconde. Un verrou sur le serveur : deux fenêtres du centre ne la reprennent pas en même temps."""
     c = dossier_tmux(cwd) if cwd else ""
     if c is None:
         dire(f"{nom} : dossier refusé, il contient un caractère de contrôle")
         return
     base = shlex.quote(nom)
-    script = (f"n={base}; i=2; while tmux has-session -t \"=$n\" 2>/dev/null; do n={base}\" $i\"; i=$((i+1)); done; "
-              f"tmux new-session -d -s \"$n\" {'-c ' + shlex.quote(c) if c else ''} {commande} && echo \"$n\"")
+    avant = f"""sid={sid}
+exec 9>"${{XDG_RUNTIME_DIR:-$HOME/.cache}}/vps-centre-reprise.verrou"; flock -w 10 9 || exit 1
+{TENUE}tenue && exit 0
+""" if sid else ""
+    script = (f"{avant}n={base}; i=2; while tmux has-session -t \"=$n\" 2>/dev/null; do n={base}\" $i\"; i=$((i+1)); done; "
+              f"tmux new-session -d -s \"$n\" {'-c ' + shlex.quote(c) if c else ''} {commande} 9>&- && echo \"$n\"")
     r = distant(TERMINAL, script)
-    if r is not None:
-        ouvrir(r.strip())
+    if r is None:
+        return
+    tenue = r.startswith("tenue")
+    r = r.strip().removeprefix("tenue").strip() if tenue else r.strip()
+    if not r:
+        dire(f"{nom} : déjà ouverte sur {TERMINAL}, hors de tmux")
+        return
+    if tenue:
+        dire(f"{nom} : déjà ouverte, la voici ; elle attend peut-être une réponse à l'écran")
+    ouvrir(r)
 
 
 def nom_fenetre(id_):
@@ -600,6 +614,26 @@ def amener_ici(role, s):
     reprendre(role, {"machine": ICI, "sid": s["sid"], "cwd": s["cwd"]})
 
 
+# Le processus vivant qui tient déjà la conversation $sid, même si yah la dit fermée (arrêtée à une question avant le
+# chargement du mod, ou tout juste lancée) : écrit « tenue <session tmux> », ou « tenue » sans tmux ; rien sinon.
+# Claude Code inscrit chaque session dans <profil>/sessions/<pid>.json ; avant, seule la ligne de commande la dit.
+TENUE = r"""tenue() {
+  for f in $(grep -ls "\"sessionId\":\"$sid\"" "$HOME"/.claude*/sessions/*.json); do basename "$f" .json; done > "$liste"
+  for p in $(pgrep -f -- "--resume $sid"); do
+    ls "$HOME"/.claude*/sessions/"$p".json >/dev/null 2>&1 || echo "$p"
+  done >> "$liste"
+  while read -r p; do
+    env=$(tr '\0' '\n' < "/proc/$p/environ") 2>/dev/null || continue
+    volet=$(printf '%s\n' "$env" | sed -n 's/^TMUX_PANE=//p')
+    if [ -n "$volet" ]; then n=$(tmux display-message -p -t "$volet" '#{session_name}' 2>/dev/null) && { echo "tenue $n"; return 0; }
+    elif tr '\0' ' ' < "/proc/$p/cmdline" | grep -q '^[^ ]*claude '; then echo tenue; return 0; fi
+  done < "$liste"
+  return 1
+}
+liste=$(mktemp); trap 'rm -f "$liste"' EXIT
+"""
+
+
 def reprendre(role, rep):
     """Rouvre la dernière session fermée du rôle sur sa machine, sur sa conversation, dans un onglet du
     centre (les comptes Claude de ce poste partagent leurs conversations, `claude` prend le compte courant)."""
@@ -609,10 +643,14 @@ def reprendre(role, rep):
     if not UUID.fullmatch(rep.get("sid") or "") or not os.path.isabs(rep.get("cwd") or ""):
         dire(f"{role} : session fermée illisible")
         return
+    if deja_lance("reprendre " + rep["sid"]):
+        return
     commande = f"{CLAUDE} --resume {rep['sid']}; exec bash"
     dire(f"{role} : reprise sur {rep['machine']}…")
     if rep["machine"] == TERMINAL:
-        creer(nom_tmux(role), rep["cwd"], "bash -lic " + shlex.quote(commande))
+        creer(nom_tmux(role), rep["cwd"], "bash -lic " + shlex.quote(commande), rep["sid"])
+    elif subprocess.run(["bash", "-c", f"sid={rep['sid']}\n{TENUE}tenue"], capture_output=True, **DETACHE).returncode == 0:
+        dire(f"{role} : déjà ouverte sur ce poste, dans une autre fenêtre")
     else:
         # Sur ce poste, sans tmux : l'onglet du centre tient la session lui-même. Son mod la publie ensuite
         # avec ce terminal kitty, et un clic la ramène ici.
