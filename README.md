@@ -62,6 +62,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 | Ctrl+Maj+T | nouvelle session dans le projet |
 | Ctrl+V | coller, images comprises |
 | `z` dans la liste | plier tous les projets ; s'ils le sont tous, les déplier |
+| Maj+Z dans la liste | la même chose, pour les seuls projets suivis |
 | F1, ou `?` dans la liste | tous les raccourcis |
 | clic droit, ou `m` | le menu de la ligne |
 

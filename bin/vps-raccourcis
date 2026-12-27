@@ -29,6 +29,7 @@ LISTE = [
     ("↑  ↓", "choisir une ligne (aussi k et j)"),
     ("Entrée, clic", "ouvrir la session ; plier ou déplier le projet"),
     ("z", "plier ou déplier tous les projets"),
+    ("Maj+Z", "plier ou déplier les projets suivis"),
     ("m, clic droit", "menu ; sur un projet : le suivre ou non"),
     ("h", "masquer ou démasquer la session"),
     ("n", "nouvelle session dans le projet"),

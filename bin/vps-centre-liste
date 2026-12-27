@@ -31,7 +31,7 @@ La liste garde dans $XDG_RUNTIME_DIR, propre à la fenêtre, sa dernière lectur
 que la personne a choisi (ligne, plis, vue) : elle se relance d'elle-même quand son fichier change, sans
 rien perdre.
 
-Touches : ↑ ↓ (j k) choisir, Entrée ou clic, Espace plier, z tout plier ou déplier, Maj+↑ Maj+↓ session précédente ou
+Touches : ↑ ↓ (j k) choisir, Entrée ou clic, Espace plier, z tout plier ou déplier (Maj+Z : les projets suivis), Maj+↑ Maj+↓ session précédente ou
 suivante (aussi depuis la droite), Ctrl+Maj+↑ Ctrl+Maj+↓ (ou Ctrl+P Ctrl+N) monter ou descendre le
 rôle dans son projet (ordre gardé dans yah, le même sur /equipe), clic droit ou m le menu de la
 ligne, x fermer la vue affichée (la session continue), ? les raccourcis (bin/vps-raccourcis ; aussi F1), n nouvelle session Claude sur le serveur (dans le
@@ -1030,17 +1030,22 @@ def plier(action):
         garder_choix()
 
 
-def plier_tout(action):
-    """Replie tous les projets s'il y en a un de déplié, sinon les déplie tous, suivis ou non. Le choix reste sur le
-    projet de la ligne."""
+def plier_tout(action, suivis=False):
+    """Replie tous les projets s'il y en a un de déplié, sinon les déplie tous ; suivis : seulement ceux que la
+    fenêtre suit, les autres gardent leurs plis. Le choix reste sur le projet de la ligne."""
     with verrou:
         projets = {NOMS.get(g["group"], g["group"]): any(r["open"] for r in g["roles"]) for g in equipe["groupes"]}
         if equipe["seules"]:
             projets[SANS_ROLE] = True
+    if suivis:
+        projets = {nom: ouverts for nom, ouverts in projets.items() if suit(nom)}
+        if not projets:
+            dire("aucun projet suivi")
+            return
     replier = not all(est_plie(nom, ouverts) for nom, ouverts in projets.items())
     replie.update(dict.fromkeys(projets, replier))
     nom = projet_de(action)
-    if replier and nom:
+    if replier and nom in projets:
         choisie["cle"] = cle(("groupe", nom))
     garder_choix()
 
@@ -1671,6 +1676,8 @@ def choses_du_menu(action):
             choses.append(("Suivre tous les projets", suivre_tout))
         choses.append(("Plier ou déplier (Espace)", lambda: plier(action)))
         choses.append(("Tout plier ou déplier (z)", lambda: plier_tout(action)))
+        if not vue["tout"]:
+            choses.append(("Plier ou déplier les suivis (Maj+Z)", lambda: plier_tout(action, suivis=True)))
         with verrou:
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
         if g and g["group"] is not None:
@@ -2011,8 +2018,8 @@ def main(scr):
             deplacer(lignes[choix][4], -1 if k == 16 else 1)
         elif k == ord(" ") and lignes:
             plier(lignes[choix][4])
-        elif k == ord("z") and lignes:
-            plier_tout(lignes[choix][4])
+        elif k in (ord("z"), ord("Z")) and lignes:
+            plier_tout(lignes[choix][4], suivis=k == ord("Z"))
             continue
         elif k in (10, 13, curses.KEY_ENTER) and lignes:
             menu["y_ligne"] = next((y for y, i in zones if i == choix), 3)
