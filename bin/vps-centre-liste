@@ -12,8 +12,8 @@ Une seule liste par fenêtre ; à sa droite, la session affichée. Un clic (ou E
   une nouvelle session le prend sur l'autre machine, sans la conversation ;
 - rôle fermé sans session à reprendre : un menu demande où l'ouvrir (le serveur ou ce poste), puis une
   nouvelle session le prend.
-Les états suivent le modèle de yah : une session est ouverte (au travail, t'attend,
-au repos) ou coupée (reprenable, sa conversation gardée) ; un rôle est actif ou archivé. Une session
+Les états suivent le modèle de yah : une session est ouverte (attend ta réponse, au travail,
+au repos ; ici, « non lu » tant que tu n'as pas vu sa réponse) ou coupée (reprenable, sa conversation gardée) ; un rôle est actif ou archivé. Une session
 ouverte peut être masquée (clic droit) : grisée, sortie du roulement Maj+↑↓, rangée sous les visibles
 et au-dessus des fermées ; un clic y va quand même. Dans un projet : ouvertes visibles, ouvertes
 masquées, fermées, chacune dans l'ordre des rôles.
@@ -23,7 +23,7 @@ Un projet suivi est en haut, compté, en gras tant qu'une de ses sessions t'atte
 ligne sous le titre dit ce que la fenêtre suit. Seul le menu change le suivi : Entrée ou un clic sur un
 projet le plie ou le déplie, rien d'autre. « Ouvrir toutes ses sessions ici » ouvre chacune de ses sessions du
 serveur, et le suit.
-« + nouvel onglet », en bas de chaque projet : Claude dans le dossier du projet, sur le serveur (clic
+« + nouvelle session », en bas de chaque projet : Claude dans le dossier du projet, sur le serveur (clic
 droit : sur ce poste ; raccourci Ctrl+Maj+T).
 Au départ, un projet suivi qui a une session ouverte est déplié.
 
@@ -49,6 +49,7 @@ import subprocess
 import sys
 import threading
 import time
+import typing
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -238,13 +239,24 @@ def requete(chemin, **kw):
     return urllib.request.Request(CONF["url"].rstrip("/") + chemin, **kw)
 
 
-RIEN = {"open": 0, "blocking": 0}  # une session sans rôle n'attend rien de la personne
+
 
 
 def attente(r):
     """Ce que le rôle attend de la personne : {open, blocking}, deux nombres. Le seul endroit qui connaît la forme
     de /team : une forme inconnue lève ici, et relire garde la dernière équipe lue en disant l'erreur."""
     return {k: r["waitsPerson"][k] for k in ("open", "blocking")}
+
+
+def dater(role):
+    """Pose sur chaque session ouverte du rôle ce que yah en dit : attend, elle attend une réponse de la personne
+    (une question à l'écran, ou, au repos, une demande de son rôle) ; depuis, depuis quand. yah le calcule par rôle :
+    s'il est ouvert deux fois, celle qui pose la question est la seule à attendre."""
+    ouvertes = role["open"]
+    question = any(x["waiting"] == "question" for x in ouvertes)
+    for x in ouvertes:
+        x["attend"] = x["waiting"] == "question" if question else role["state"] == "waiting" and x["state"] != "working"
+        x["depuis"] = role["since"] if len(ouvertes) == 1 else x["stateAt"]
 
 
 def date_de(chemin):
@@ -282,7 +294,10 @@ def relire(neuve=True):
         d = lire_equipe(neuve)
         for role in (x for g in d["groups"] for x in g["roles"]):
             role["attend"] = attente(role)
-            role["urgent"]["count"], role["urgent"]["first"]  # absents : la forme a changé, erreur dite ici
+            role["urgent"]["count"], role["urgent"]["first"], role["now"]  # absents : la forme a changé, erreur dite ici
+            dater(role)
+        for x in d["alone"]["open"]:
+            x.update(attend=x["waiting"] == "question", depuis=x["stateAt"])
         k = disposition()
         vu = {"groupes": d["groups"], "seules": d["alone"]["open"], "machines": d["machines"], "erreur": "",
               "onglets": {n: w for n, w in k["sessions"].items() if n != "accueil"},
@@ -934,11 +949,11 @@ def ouvrir_role(role, machine=TERMINAL, cwd=None):
 
 
 def nouvelle(groupe, cwd, machine=TERMINAL):
-    """Un nouvel onglet : une session Claude sans rôle, sur le serveur ou sur ce poste, dans le dossier du
+    """Une nouvelle session Claude sans rôle, sur le serveur ou sur ce poste, dans le dossier du
     projet s'il en a un (sinon le dossier personnel)."""
-    if deja_lance(f"nouvel onglet {groupe} {machine}"):
+    if deja_lance(f"nouvelle session {groupe} {machine}"):
         return
-    dire(f"nouvel onglet{' dans ' + groupe if groupe else ''} sur {machine}…")
+    dire(f"nouvelle session{' dans ' + groupe if groupe else ''} sur {machine}…")
     if machine == TERMINAL:
         creer(nom_tmux(groupe or "session"), cwd, "bash -lic " + shlex.quote(f"{CLAUDE}; exec bash"))
     else:
@@ -1164,7 +1179,7 @@ def projet_de(action):
 
 
 def nouvelle_ici(action, machine=TERMINAL):
-    """Un nouvel onglet dans le projet de la ligne, sinon le premier projet de la fenêtre, sinon sans."""
+    """Une nouvelle session dans le projet de la ligne, sinon le premier projet de la fenêtre, sinon sans."""
     nom = projet_de(action) or (vue["projets"][0] if vue["projets"] else None)
     with verrou:
         g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == nom), None)
@@ -1247,18 +1262,36 @@ NOMS = {"_": "rôles transverses", None: "sans projet"}
 SANS_ROLE = "sans rôle"  # le groupe des sessions sans rôle, en bas
 
 
-def badge(attend):
-    """Le compte des messages pour la personne, en accent : rouge si l'un bloque sa session, safran sinon."""
-    return [(str(attend["open"]), 6 if attend["blocking"] else 2)] if attend["open"] else []
+class Ligne(typing.NamedTuple):
+    """Une ligne de la liste. icone : son point ; "" pour un titre ou un geste ; None pour la suite de la ligne du dessus,
+    dont elle porte l'action (les flèches la sautent). mot, en couleur, précède texte ; texte est coupé avant comptes (en
+    couleur) et droite (en gris, au bord)."""
+    texte: str
+    attr: int
+    couleur: int
+    icone: str | None
+    action: tuple | None
+    comptes: tuple = ()  # ((texte, couleur), …)
+    droite: str = ""
+    mot: tuple | None = None  # (texte, couleur)
+
+
+def a_faire(n):
+    """Ce qui presse et n'est pas écrit dessous. Seul yah choisit (son lexique, « urgence, remonte »)."""
+    return ((f"{n} à faire", 6),) if n else ()
+
+
+def pour_toi(attend):
+    """Ce qu'un rôle fermé attend de la personne : rouge si une demande le bloque, safran sinon."""
+    return ((f"{attend['open']} pour toi", 6 if attend["blocking"] else 2),) if attend["open"] else ()
 
 
 def ligne_demande(r, action):
-    """Sous un rôle, en rouge, sa tâche la plus pressante (★, par la personne) et « +N » pour les autres ; None s'il
-    n'en a pas. Seul yah choisit (son lexique, « urgence, remonte ») : aucune règle ni nombre de jours ici. Sans icône (None) : la suite de la ligne du dessus, dont elle porte l'action ; les flèches la sautent."""
+    """La tâche la plus pressante d'un rôle, en rouge (★ : par la personne), et « +N » pour les autres ; None sans tâche."""
     n, d = r["urgent"]["count"], r["urgent"]["first"]
     if not d:
         return None
-    return (f"    {'★ ' if d['starred'] else ''}{d['subject']}", 0, 6, None, action, [(f"+{n - 1}", 6)] if n > 1 else [])
+    return Ligne(f"  {'★ ' if d['starred'] else ''}{d['subject']}", 0, 6, None, action, ((f"+{n - 1}", 6),) if n > 1 else ())
 
 
 def duree(depuis):
@@ -1266,34 +1299,6 @@ def duree(depuis):
     minutes = int((time.time() - depuis) // 60)
     return "<1 min" if minutes < 1 else f"{minutes} min" if minutes < 60 else \
         f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // 1440} j"
-
-
-vus = {}  # sid -> (état, date où la liste l'a vu changer ; None : vu tel quel en démarrant)
-
-
-def anciennete(s):
-    """Depuis quand la session n'a rien fait de neuf, en court (« 12 min », « 3 h », « 2 j »), et sa
-    couleur curses ; vide si elle travaille. Repère : stateAt de yah s'il est publié, sinon le plus récent entre ta dernière
-    frappe (typedAt) et le dernier changement d'état vu par cette liste (mod 0.75.0 et yah qui
-    l'admet)."""
-    etat = s.get("state")
-    avant = vus.get(s["sid"])
-    if avant is None or avant[0] != etat:
-        vus[s["sid"]] = (etat, time.time() if avant is not None else None)
-    if etat == "working":
-        return "", 0
-    vu = vus[s["sid"]][1]
-    if s.get("stateAt"):
-        # Après le passage du mod en 0.75.0, stateAt part de son rechargement jusqu'au prochain
-        # changement d'état : un changement vu plus tôt par la liste est alors le vrai repère.
-        depuis = min(s["stateAt"] / 1000, vu) if vu else s["stateAt"] / 1000
-    else:
-        depuis = max([s["typedAt"] / 1000 if s.get("typedAt") else 0, vu or 0])
-    if not depuis:
-        return "", 0
-    texte = duree(depuis)
-    # Une information, en gris : l'orange est réservé à « t'attend ».
-    return texte, curses.color_pair(5)
 
 
 MASQUEES = os.path.join(ETAT, "masquees.json")  # commun aux fenêtres : [rôle, ou « sid:<sid> » sans rôle]
@@ -1468,47 +1473,50 @@ def est_plie(nom, ouverts):
     return replie.get(nom, plie_par_defaut(nom, ouverts))
 
 
-def rangees():
-    """Les sid des projets que la fenêtre ne suit pas, même dépliés pour y jeter un œil : ni le compte ni
-    Ctrl+Tab ne les signalent."""
+def etat(x):
+    """« attend » (sa réponse), « non lu » (un tour fini qu'elle n'a pas vu), « travail » ou « repos »."""
+    return "attend" if x["attend"] else "non lu" if a_voir(x) else "travail" if x["state"] == "working" else "repos"
+
+
+def suivies():
+    """[(nom, session, rôle)] des projets que la fenêtre suit, sans les masquées, dans l'ordre de la liste."""
     with verrou:
-        groupes = [(NOMS.get(g["group"], g["group"]), [x for r in g["roles"] for x in r["open"]])
-                   for g in equipe["groupes"]] + [(SANS_ROLE, list(equipe["seules"]))]
-    return {x["sid"] for nom, xs in groupes for x in xs if not suit(nom)}
+        groupes = list(equipe["groupes"])
+        seules = list(equipe["seules"])
+    rang = {p: i for i, p in enumerate(vue["projets"])}
+    groupes = [g for g in groupes if suit(NOMS.get(g["group"], g["group"]))]
+    groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))
+    toutes = [(r["role"], x, r) for g in groupes for r in g["roles"] for x in r["open"]]
+    if suit(SANS_ROLE):
+        toutes += [(x.get("name") or x["sid"][:8], x, None) for x in seules]
+    return [t for t in toutes if not masquee(t[1])]
 
 
-def a_voir_ici(x, cachees):
-    """À voir, ni masquée ni rangée (cachees : rangees()) : ce que parcourt Ctrl+Tab et que compte le haut de la
-    liste. Une fenêtre qui a choisi ses projets les prend toutes, même pas encore ouvertes ici si elles
-    peuvent l'être (tmux du serveur) ; celle qui suit tout, seulement les siennes."""
-    if not a_voir(x) or masquee(x) or x["sid"] in cachees:
-        return False
-    return dans_ce_centre(x) or not vue["tout"] and tmux_vps(x) is not None
+def attendues():
+    """Celles qui attendent la personne, en haut de la liste : ses réponses d'abord, puis les non lues."""
+    return [t for e in ("attend", "non lu") for t in suivies() if etat(t[1]) == e]
 
 
 saut = {"sid": None, "rang": 0}  # la dernière session où Ctrl+Tab a mené, et son rang
 
 
 def suivante_a_voir(pas):
-    """Ctrl+Tab (pas 1) ou Ctrl+Maj+Tab (-1) : la session à voir suivante (a_voir_ici), aussitôt affichée. Un seul
-    tour : d'abord celles qu'arrête une question (rang 0), puis les tours finis non lus (rang 1), chacune dans l'ordre
-    de la liste. Il avance à chaque appui, puisqu'une question reste à voir jusqu'à sa réponse ; il part du début
-    depuis une session où il n'a pas mené, sauf si elle est elle-même à voir."""
-    toutes = sessions_dans_l_ordre()
-    cachees = rangees()
-
-    def rang(x):
-        return 0 if x.get("waiting") == "question" else 1
-
-    tour = sorted((rang(x), i) for i, (_, x) in enumerate(toutes) if a_voir_ici(x, cachees))
+    """Ctrl+Tab (pas 1) ou Ctrl+Maj+Tab (-1) : la session suivante de « T'attendent », aussitôt affichée, si elle peut
+    l'être ici (tmux du serveur). Un seul tour : il avance à chaque appui, puisqu'une session qui attend une réponse y
+    reste jusque-là ; il part du début depuis une session où il n'a pas mené, sauf si elle est elle-même à voir."""
+    toutes = [(nom, x) for nom, x, _ in suivies()]
+    rangs = {"attend": 0, "non lu": 1}
+    tour = sorted((rangs[etat(x)], i) for i, (_, x) in enumerate(toutes)
+                  if etat(x) in rangs and (dans_ce_centre(x) or tmux_vps(x) is not None))
     if not tour:
-        dire("rien à voir dans cette fenêtre")
+        dire("rien ne t'attend dans cette fenêtre")
         return
     ici = None
     for i, (_, x) in enumerate(toutes):
         if est_affichee(x):
             # Lue en s'y arrêtant, elle a quitté le tour : sa place d'alors compte encore.
-            ici = (rang(x), i) if (rang(x), i) in tour else (saut["rang"], i) if saut["sid"] == x["sid"] else None
+            place = (rangs.get(etat(x)), i)
+            ici = place if place in tour else (saut["rang"], i) if saut["sid"] == x["sid"] else None
             break
     apres = [] if ici is None else [p for p in tour if (p > ici if pas > 0 else p < ici)]
     r, i = (apres or tour)[0 if pas > 0 else -1]
@@ -1529,29 +1537,46 @@ def est_affichee(s, affichee=None):
                                                   and t.get("window") == mien)
 
 
-def ligne_session(nom, s, attend, card=True, double=False):
-    icone, couleur = ETATS["waiting"] if a_voir(s) else ETATS["working"] if s.get("state") == "working" \
-        else ETATS["idle"]
-    ici = dans_ce_centre(s)
-    actuelle = est_affichee(s)
-    marque = "▸ " if actuelle else "▹ " if ici else "  "
-    suffixe = "" if s["machine"] == TERMINAL else f"  {s['machine']}"
-    if double:  # le rôle est ouvert deux fois : laquelle est laquelle
-        suffixe += f"  {s['sid'][:4]}"
-    if not card:
+def lignes_session(nom, x, r=None):
+    """Une session : son nom et depuis quand elle est dans son état. Dessous, si elle attend la personne ou travaille :
+    son état, sa tâche en cours, et ce qui presse. Au repos ou masquée, une seule ligne."""
+    e = etat(x)
+    cachee, actuelle = masquee(x), est_affichee(x)
+    marque = "▸ " if actuelle else "▹ " if dans_ce_centre(x) else "  "
+    suffixe = "" if x["machine"] == TERMINAL else f"  {x['machine']}"
+    if r and len(r["open"]) > 1:  # le rôle est ouvert deux fois : laquelle est laquelle
+        suffixe += f"  {x['sid'][:4]}"
+    if r and not r.get("card", True):
         suffixe += "  sans fiche"
-    attr = curses.A_BOLD if actuelle or a_voir(s) else 0
-    if masquee(s):
-        attr = curses.A_DIM | (curses.A_BOLD if actuelle else 0)
-    return (f"{marque}{nom}{suffixe}", attr, couleur, icone, ("session", nom, s), badge(attend))
+    attr = (curses.A_DIM if cachee else 0) | (curses.A_BOLD if actuelle or not cachee and e in ("attend", "non lu") else 0)
+    action = ("session", nom, x)
+    seule = cachee or e == "repos"
+    tete = Ligne(f"{marque}{nom}{suffixe}", attr, {"attend": 2, "non lu": 2, "travail": 3, "repos": 5}[e], "●", action,
+                 a_faire(r["urgent"]["count"]) if r and seule and not cachee else (),
+                 duree(x["depuis"] / 1000) if x["depuis"] else "")
+    if seule:
+        return [tete]
+    if e == "attend":
+        n, bloque = r["attend"]["open"] if r else 0, bool(r and r["attend"]["blocking"])
+        ou = "à l'écran" if x["waiting"] == "question" else \
+            f"{n} bloquante{'s' if n > 1 else ''}" if bloque else f"{n} demande{'s' if n > 1 else ''}"
+        return [tete, Ligne(f" · {ou}", curses.A_DIM, 0, None, action, mot=("attend ta réponse", 6 if bloque else 2)),
+                *filter(None, [r and ligne_demande(r, action)])]
+    mot = ("non lu", 2) if e == "non lu" else ("au travail", 3)
+    encours, presse = (r["now"], r["urgent"]) if r else (None, None)
+    if encours and presse["first"] and presse["first"]["id"] == encours["id"]:  # la même tâche : dite une fois, en rouge
+        reste = ((f"+{presse['count'] - 1}", 6),) if presse["count"] > 1 else ()
+        return [tete, Ligne(f" · {'★ ' if encours['starred'] else ''}{encours['subject']}", 0, 6, None, action, reste, mot=mot)]
+    return [tete, Ligne(f" · {encours['subject']}" if encours else "", curses.A_DIM, 0, None, action, mot=mot),
+            *filter(None, [r and ligne_demande(r, action)])]
 
 
 def ligne_fermee(r):
     rep = r["resume"]
-    if rep:
-        ou = "" if rep["machine"] == TERMINAL else f" {rep['machine']}"
-        return (f"    {r['role']}  ↺{ou}", 0, 5, "○", ("reprendre", r["role"], rep), badge(r["attend"]))
-    return (f"    {r['role']}", curses.A_DIM, 5, "○", ("rien", r["role"]), badge(r["attend"]))
+    ou = "" if not rep or rep["machine"] == TERMINAL else f" {rep['machine']}"
+    return Ligne(f"  {r['role']}{'  ↺' + ou if rep else ''}", 0 if rep else curses.A_DIM, 5, "○",
+                 ("reprendre", r["role"], rep) if rep else ("rien", r["role"]),
+                 pour_toi(r["attend"]) + a_faire(r["urgent"]["count"]), duree(r["since"] / 1000) if r["since"] else "")
 
 
 def voisine(lignes, i, pas):
@@ -1575,10 +1600,51 @@ def roulement(lignes, i, pas):
     return None
 
 
+FILTRES = ("Ouvertes", "T'attendent", "Au travail", "Fermées")
+filtre = {"choix": 0, "zones": []}  # le filtre montré, et où cliquer : [(y, x, fin, rang)]
+
+
+def filtrer(rang):
+    filtre["choix"] = rang % len(FILTRES)
+
+
 def lignes_a_afficher():
     if cherche["actif"]:
         return resultats()
-    return lignes_equipe()
+    if filtre["choix"] == 0:
+        return lignes_equipe()
+    return lignes_filtrees() or [Ligne("rien à montrer", curses.A_DIM, 0, "", None)]
+
+
+def lignes_attendues():
+    """« T'attendent », en haut de la liste : ces sessions n'y sont pas une seconde fois dans leur projet."""
+    qui = attendues()
+    if not qui:
+        return []
+    return [Ligne("T'attendent (Ctrl+Tab)", curses.A_BOLD, 0, "", ("titre", "attendent"), (), str(len(qui))),
+            *(ligne for t in qui for ligne in lignes_session(*t))]
+
+
+def lignes_filtrees():
+    """Les projets suivis, sans plis, avec leurs seules sessions au travail ou leurs seuls rôles fermés."""
+    if filtre["choix"] == 1:
+        return lignes_attendues()
+    with verrou:
+        groupes = list(equipe["groupes"])
+        seules = list(equipe["seules"])
+    au_travail = [t for t in suivies() if etat(t[1]) == "travail"]
+    out = []
+    for g in groupes:
+        nom = NOMS.get(g["group"], g["group"])
+        if not suit(nom):
+            continue
+        roles = [r["role"] for r in g["roles"]]
+        dessous = [ligne_fermee(r) for r in g["roles"] if not r["open"]] if filtre["choix"] == 3 else \
+            [ligne for t in au_travail if t[2] and t[0] in roles for ligne in lignes_session(*t)]
+        if dessous:
+            out += [ligne_projet(nom, g["roles"], ""), *dessous]
+    libres = [ligne for t in au_travail if not t[2] for ligne in lignes_session(*t)] if filtre["choix"] == 2 else []
+    return out + ([ligne_sans_role(seules, ""), *libres] if libres else [])
 
 
 def style_projet(nom, sessions):
@@ -1586,12 +1652,29 @@ def style_projet(nom, sessions):
     une fois tout lu."""
     if not suit(nom):
         return curses.A_DIM
-    return curses.A_BOLD if any(a_voir(x) and not masquee(x) for x in sessions) else curses.A_NORMAL
+    return curses.A_BOLD if any(etat(x) in ("attend", "non lu") and not masquee(x) for x in sessions) else curses.A_NORMAL
+
+
+def ligne_projet(nom, roles, signe):
+    """Le titre d'un projet ; signe : ▸ replié, ▾ déplié, vide sous un filtre."""
+    ouverts = [r for r in roles if r["open"]]
+    comptes = ()
+    if signe == "▸" and suit(nom):  # déplié, ses rôles le disent ; ce qui t'attend est en haut de la liste
+        fermes_ = {k: sum(r["attend"][k] for r in roles if not r["open"]) for k in ("open", "blocking")}
+        comptes = pour_toi(fermes_) + a_faire(sum(r["urgent"]["count"] for r in roles))
+    return Ligne(f"{signe} {nom}".strip(), style_projet(nom, [x for r in ouverts for x in r["open"]]), 0, "",
+                 ("groupe", nom, bool(ouverts), [tmux_vps(x) for r in ouverts for x in r["open"]]), comptes,
+                 f"{len(ouverts)} sur {len(roles)}")
+
+
+def ligne_sans_role(seules, signe):
+    return Ligne(f"{signe} {SANS_ROLE}".strip(), style_projet(SANS_ROLE, seules), 0, "",
+                 ("groupe", SANS_ROLE, True, [tmux_vps(x) for x in seules]), (), str(len(seules)))
 
 
 def lignes_equipe():
-    """[(texte, attr, couleur, icone, action, badge)] : chaque projet avec ses rôles ouverts, ses rôles
-    fermés repliés derrière « + n fermés » ; puis les sessions sans rôle.
+    """Ce qui t'attend, puis chaque projet avec ses rôles ouverts, ses rôles fermés repliés derrière « + n fermés » ;
+    puis les sessions sans rôle.
 
     Les projets que la fenêtre suit viennent d'abord ; les autres ensuite, repliés, dans l'ordre de GET /team,
     sans le nombre de leurs questions. Un projet replié ne montre rien dessous, pas même ses sessions ouvertes
@@ -1599,63 +1682,41 @@ def lignes_equipe():
     with verrou:
         groupes = list(equipe["groupes"])
         seules = list(equipe["seules"])
+    en_haut = {x["sid"] for _, x, _ in attendues()}
     rang = {p: i for i, p in enumerate(vue["projets"])}
     groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))  # stable
-    out = []
+    out = lignes_attendues()
     for g in groupes:
         nom = NOMS.get(g["group"], g["group"])
-        roles = g["roles"]
-        ouverts = [r for r in roles if r["open"]]
-        tous = {k: sum(r["attend"][k] for r in roles) for k in ("open", "blocking")}
-        sessions = [tmux_vps(x) for r in ouverts for x in r["open"]]
+        ouverts = [r for r in g["roles"] if r["open"]]
         plie = est_plie(nom, ouverts)
-        tete = f"{'▸' if plie else '▾'} {nom} {len(ouverts)}/{len(roles)}"
-        signale = suit(nom)
-        presse = sum(r["urgent"]["count"] for r in roles) if plie else 0  # déplié, ses rôles le disent
-        out.append((tete, style_projet(nom, [x for r in ouverts for x in r["open"]]),
-                    0, "", ("groupe", nom, bool(ouverts), sessions),
-                    badge(tous) + ([(f"{presse} à faire", 6)] if presse else []) if signale else []))
+        out.append(ligne_projet(nom, g["roles"], "▸" if plie else "▾"))
         if plie:  # replié : rien dessous, même ses sessions ouvertes ici
             continue
         # Les visibles, puis les masquées, chacune dans l'ordre des rôles ; les fermées ensuite.
         for cachees in (False, True):
-            for r in ouverts:
-                for x in r["open"]:
-                    if masquee(x) == cachees:
-                        out.append(ligne_session(r["role"], x, r["attend"], r.get("card", True),
-                                                 len(r["open"]) > 1))
-                        if x is r["open"][-1] and not cachees:
-                            out.append(ligne_demande(r, out[-1][4]))
-        nouvel = ("  + nouvel onglet", curses.A_DIM, 0, "", ("nouvelle", nom), None)
-        reste = [r for r in roles if not r["open"]]
-        # Un rôle fermé avec une tâche à faire d'abord sort du repli : c'est ce qui s'oublierait.
-        oublies = [r for r in reste if ligne_demande(r, None)]
-        for r in oublies:
-            out.append(ligne_fermee(r))
-            out.append(ligne_demande(r, out[-1][4]))
+            out += [ligne for r in ouverts for x in r["open"] if masquee(x) == cachees and x["sid"] not in en_haut
+                    for ligne in lignes_session(r["role"], x, r)]
+        nouvelle = [Ligne("  + nouvelle session", curses.A_DIM, 0, "", ("nouvelle", nom))] if g["group"] is not None else []
+        reste = [r for r in g["roles"] if not r["open"]]
+        # Un rôle fermé qui attend la personne, ou avec une tâche à faire d'abord, sort du repli : c'est ce qui s'oublierait.
+        oublies = [r for r in reste if r["urgent"]["count"] or r["attend"]["open"]]
+        out += [ligne_fermee(r) for r in oublies]
         reste = [r for r in reste if r not in oublies]
-        if not reste or not fermes.get(nom):
-            if reste:
-                out.append((f"  + {len(reste)} fermé{'s' if len(reste) > 1 else ''}", curses.A_DIM, 0, "",
-                            ("fermes", nom), None))
-            if g["group"] is not None:
-                out.append(nouvel)
-            continue
-        out.extend(ligne_fermee(r) for r in reste)
-        out.append(("  − replier les fermés", curses.A_DIM, 0, "", ("fermes", nom), None))
-        if g["group"] is not None:
-            out.append(nouvel)
+        if reste and fermes.get(nom):
+            out += [ligne_fermee(r) for r in reste]
+            out.append(Ligne("  − replier les fermés", curses.A_DIM, 0, "", ("fermes", nom)))
+        elif reste:
+            out.append(Ligne(f"  + {len(reste)} fermé{'s' if len(reste) > 1 else ''}", curses.A_DIM, 0, "", ("fermes", nom)))
+        out += nouvelle
     if seules:
-        nom = SANS_ROLE
-        plie = est_plie(nom, seules)
-        out.append((f"{'▸' if plie else '▾'} {nom} {len(seules)}",
-                    style_projet(nom, seules), 0, "",
-                    ("groupe", nom, True, [tmux_vps(x) for x in seules]), None))
+        plie = est_plie(SANS_ROLE, seules)
+        out.append(ligne_sans_role(seules, "▸" if plie else "▾"))
         if not plie:
-            out.extend(ligne_session(x.get("name") or x["sid"][:8], x, RIEN)
-                       for x in sorted(seules, key=masquee))
-    out.append(("+ nouvel onglet sans projet", curses.A_DIM, 0, "", ("nouvelle", None), None))
-    return [x for x in out if x]
+            out += [ligne for x in sorted(seules, key=masquee) if x["sid"] not in en_haut
+                    for ligne in lignes_session(x.get("name") or x["sid"][:8], x)]
+    out.append(Ligne("+ nouvelle session sans projet", curses.A_DIM, 0, "", ("nouvelle", None)))
+    return out
 
 
 cherche = {"actif": False, "texte": ""}  # « aller sur » : Ctrl+Maj+F, puis quelques lettres
@@ -1681,18 +1742,13 @@ def resultats():
                 continue
             debut = not simple(r["role"]).startswith(simple(cherche["texte"]))
             if r["open"]:
-                for x in r["open"]:
-                    t = ligne_session(r["role"], x, r["attend"], r.get("card", True), len(r["open"]) > 1)
-                    ouvertes.append((debut, (t[0] + f"  · {projet}",) + t[1:]))
+                ouvertes += [(debut, lignes_session(r["role"], x, r)[0]._replace(comptes=(), droite=projet)) for x in r["open"]]
             elif r["resume"]:
-                rep = r["resume"]
-                ou = "" if rep["machine"] == TERMINAL else f" {rep['machine']}"
-                fermees.append((debut, (f"    {r['role']}  ↺{ou}  · {projet}", 0, 5, "○",
-                                        ("reprendre", r["role"], rep), badge(r["attend"]))))
+                fermees.append((debut, ligne_fermee(r)._replace(comptes=(), droite=projet)))
     for x in seules:
         nom = x.get("name") or x["sid"][:8]
         if all(m in simple(nom) for m in mots):
-            ouvertes.append((True, ligne_session(nom, x, RIEN)))
+            ouvertes.append((True, lignes_session(nom, x)[0]))
     return [t for _, t in sorted(ouvertes, key=lambda p: p[0])] + [t for _, t in sorted(fermees, key=lambda p: p[0])]
 
 
@@ -1758,7 +1814,7 @@ def choses_du_menu(action):
         with verrou:
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
         if g and g["group"] is not None:
-            choses.append(("Nouvel onglet dans le projet", lambda: nouvelle_ici(action)))
+            choses.append(("Nouvelle session dans le projet", lambda: nouvelle_ici(action)))
             choses.append(("Reprendre une fenêtre fermée…", proposer_fenetres))
             choses.append(("Rouvrir un rôle archivé…", lambda: rouvrir_archive(action)))
         ouvertes = [x for r in (g or {}).get("roles", []) for x in r.get("open", [])]
@@ -1816,6 +1872,7 @@ def menu_general(ligne):
     projet = next((x[4] for x in lignes_equipe() if x[4] and x[4][:2] == ("groupe", projet)), None)
     choses = [("Trouver une session (Ctrl+Maj+F)", chercher),
               ("Session qui t'attend (Ctrl+Tab)", lambda: suivante_a_voir(1)),
+              ("Changer de filtre (F3)", lambda: filtrer(filtre["choix"] + 1)),
               ("Session précédente (Maj+↑)", lambda: aller_voisine(-1)),
               ("Session suivante (Maj+↓)", lambda: aller_voisine(1)),
               ("Nouvelle session (Ctrl+Maj+T)", lambda: nouvelle_ici(ici or ligne))]
@@ -1859,6 +1916,50 @@ def ce_qui_est_suivi():
     return "suit : " + ", ".join(vue["projets"]) if vue["projets"] else "ne suit aucun projet (clic droit)"
 
 
+def dessiner_filtres(scr, w):
+    """Les filtres, sur deux lignes, avec le nombre de sessions qui t'attendent et de celles au travail."""
+    combien = {1: len(attendues()), 2: sum(1 for t in suivies() if etat(t[1]) == "travail")}
+    filtre["zones"] = []
+    for y, rangs in ((2, (0, 1)), (3, (2, 3))):
+        x = 0
+        for n in rangs:
+            texte = f" {FILTRES[n]}{f' {combien[n]}' if combien.get(n) else ''} "
+            if x + len(texte) >= w:
+                break
+            couleur = curses.color_pair({1: 2, 2: 3}[n]) if combien.get(n) else curses.A_DIM
+            scr.addnstr(y, x, texte, w - x - 1, curses.A_REVERSE | curses.A_BOLD if n == filtre["choix"] else couleur)
+            filtre["zones"].append((y, x, x + len(texte), n))
+            x += len(texte)
+
+
+def dessiner_ligne(scr, y, w, ligne, est_choisie):
+    a = ligne.attr | (curses.A_REVERSE if est_choisie else 0)
+    scr.addnstr(y, 0, " " * (w - 1), w - 1, a)
+    x = 1
+    if ligne.icone != "":
+        scr.addnstr(y, 1, ligne.icone or " ", 1, curses.color_pair(ligne.couleur) | a)
+        x = 3
+    bord = w - 2
+    if ligne.droite:
+        droite = ligne.droite[:max(0, w - 12)]
+        scr.addnstr(y, bord - len(droite), droite, len(droite), curses.A_REVERSE if est_choisie else curses.color_pair(5))
+        bord -= len(droite) + 1
+    if ligne.mot:
+        x += 2
+        scr.addnstr(y, x, ligne.mot[0], max(0, bord - x), curses.A_BOLD | curses.color_pair(ligne.mot[1]))
+        x += len(ligne.mot[0])
+    if x >= bord:  # liste très étroite
+        return
+    place = max(1, bord - x - sum(len(n) + 2 for n, _ in ligne.comptes))
+    texte = ligne.texte if len(ligne.texte) <= place else ligne.texte[:place - 1] + "…"
+    scr.addnstr(y, x, texte, place, a | (curses.color_pair(ligne.couleur) if ligne.icone is None else 0))
+    x += len(texte) + 2
+    for n, paire in ligne.comptes:
+        if x + len(n) <= bord:
+            scr.addnstr(y, x, n, len(n), a | curses.A_BOLD | curses.color_pair(paire))
+        x += len(n) + 2
+
+
 def dessiner(scr, lignes, choix, haut):
     scr.erase()
     h, w = scr.getmaxyx()
@@ -1893,64 +1994,24 @@ def dessiner(scr, lignes, choix, haut):
     if not cherche["actif"]:
         suivi = ce_qui_est_suivi()
         scr.addnstr(1, 1, suivi if len(suivi) <= w - 2 else suivi[:max(0, w - 3)] + "…", w - 2, curses.A_DIM)
-        cachees = rangees()
-        toutes = [x for _, x in sessions_dans_l_ordre() if a_voir_ici(x, cachees)
-                  or vue["tout"] and a_voir(x) and not masquee(x)]
-        n = sum(1 for x in toutes if a_voir_ici(x, cachees))
-        if toutes:
-            # Une fenêtre qui a choisi ses projets ne signale rien d'ailleurs.
-            ailleurs = f" · {len(toutes) - n} ailleurs" if len(toutes) > n else ""
-            scr.addnstr(2, 0, f" ● {n} t'attend{'ent' if n > 1 else ''} ici (Ctrl+Tab){ailleurs}", w - 1,
-                        curses.color_pair(2) | (curses.A_BOLD if n else curses.A_DIM))
-    visibles = h - 4
+        dessiner_filtres(scr, w)
+    debut = 2 if cherche["actif"] else 5
+    visibles = h - debut - 1
     choix = max(0, min(choix, len(lignes) - 1))
-    if choix < haut:
-        haut = choix
-    elif choix >= haut + visibles:
-        haut = choix - visibles + 1
+    fin = choix  # la ligne choisie, avec sa suite
+    while fin + 1 < len(lignes) and lignes[fin + 1].icone is None:
+        fin += 1
+    haut = max(min(haut, choix), min(fin - visibles + 1, choix))
     zones = []
-    for k, (texte, attr, couleur, icone, action, comptes) in enumerate(lignes[haut:haut + visibles]):
-        y = 3 + k
-        i = haut + k
-        a = attr | (curses.A_REVERSE if i == choix else 0)
-        scr.addnstr(y, 0, " " * (w - 1), w - 1, a)
-        largeur = len(texte)
-        if action and action[0] == "groupe":
-            scr.addnstr(y, 1, texte, max(0, w - 2), a)
-        else:
-            scr.addnstr(y, 2, icone or " ", 1, curses.color_pair(couleur) | a)
-            demande = icone is None  # le sujet d'une tâche : en couleur, coupé par « … » avant son « +N »
-            place = w - 4 - sum(len(n) + 2 for n, _ in comptes or [])
-            if demande and largeur > place:
-                texte = texte[:max(0, place - 1)] + "…"
-                largeur = len(texte)
-            scr.addnstr(y, 3, texte, max(0, w - 4), a | (curses.color_pair(couleur) if demande else 0))
-            age, couleur_age = anciennete(action[2]) if action and action[0] == "session" and not demande else ("", 0)
-            if age and 3 + largeur + 2 < w - 1:
-                scr.addnstr(y, 3 + largeur + 2, age, w - 1 - (3 + largeur + 2), a | couleur_age)
-                largeur += 2 + len(age)
-        x = (1 if action and action[0] == "groupe" else 3) + largeur + 2
-        for n, paire in comptes or []:
-            fin = min(w - 2 - len(n), x)
-            if fin > 0:
-                scr.addnstr(y, fin, n, w - 1 - fin, a | curses.A_BOLD | curses.color_pair(paire))
-            x += len(n) + 2
-        zones.append((y, i))
+    for i, ligne in enumerate(lignes[haut:haut + visibles], haut):
+        dessiner_ligne(scr, debut + i - haut, w, ligne, i == choix)
+        zones.append((debut + i - haut, i))
     if time.time() < message["jusqua"]:
         scr.addnstr(h - 1, 0, message["texte"], w - 1, curses.A_DIM)
     elif cherche["actif"]:
         scr.addnstr(h - 1, 1, "Entrée : y aller · ↑↓ · Échap : annuler", w - 2, curses.A_DIM)
     else:
-        # L'aide (bin/vps-raccourcis), puis la légende, avec les mots du lexique.
-        scr.addnstr(h - 1, 1, "F1 aide  F2 menu", w - 2, curses.A_BOLD)
-        x = 19
-        for signe, paire, mot in (("●", 3, "au travail"), ("●", 2, "t'attend"), ("●", 5, "rien de neuf"),
-                                  ("↺", 0, "reprendre")):
-            if x + len(mot) + 3 >= w:
-                break
-            scr.addnstr(h - 1, x, signe, 1, curses.color_pair(paire))
-            scr.addnstr(h - 1, x + 2, mot, w - x - 3, curses.A_DIM)
-            x += len(mot) + 4
+        scr.addnstr(h - 1, 1, "F1 aide  F2 menu  F3 filtre", w - 2, curses.A_BOLD)
     if menu["choses"]:
         dessiner_menu(scr, h, w)
     scr.refresh()
@@ -2158,6 +2219,9 @@ def main(scr):
             choix, haut = 0, 0
         elif k == 21:  # F2
             menu_general(lignes[choix][4] if lignes else None)
+        elif k == 18:  # F3
+            filtrer(filtre["choix"] + 1)
+            choix, haut = 0, 0
         elif k == 24:  # Ctrl+Maj+X
             fermer_vue()
         elif k == curses.KEY_MOUSE:
@@ -2169,6 +2233,12 @@ def main(scr):
                 raccourcis()  # « F1 aide », en bas à gauche
             elif b & curses.BUTTON1_PRESSED and my == scr.getmaxyx()[0] - 1 and mx < 18:
                 menu_general(lignes[choix][4] if lignes else None)  # « F2 menu », à côté
+            elif b & curses.BUTTON1_PRESSED and my == scr.getmaxyx()[0] - 1 and mx < 29:
+                filtrer(filtre["choix"] + 1)  # « F3 filtre »
+                choix, haut = 0, 0
+            elif b & curses.BUTTON1_PRESSED and (vise := next((n for y, x, fin, n in filtre["zones"] if y == my and x <= mx < fin), None)) is not None:
+                filtrer(vise)
+                choix, haut = 0, 0
             elif b & curses.BUTTON3_PRESSED:
                 # Clic droit : le menu de la ligne.
                 for y, i in zones:

@@ -37,10 +37,12 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 
 ## Lire la liste
 
-- point orange, en gras : la session t'attend (une question, ou un tour fini que tu n'as pas encore vu) ;
-- point bleu : elle travaille ; point gris : rien de neuf ;
-- en rouge sous une session : sa tâche la plus pressante (★ : ta priorité), et `+N` pour les autres ; sur un projet
-  replié, `N à faire`. yah les choisit, le centre n'a pas de règle à lui ;
+- en haut, « T'attendent » : les sessions qui attendent ta réponse (une question à l'écran, ou une demande de leur rôle),
+  puis les non lues (un tour fini que tu n'as pas encore vu), point orange ;
+- puis chaque projet : point bleu, au travail, avec sa tâche en cours ; point gris, au repos, sur une seule ligne ;
+- à droite, depuis quand la session est dans cet état ;
+- en rouge sous une session : sa tâche la plus pressante (★ : ta priorité), et `+N` pour les autres ; au repos, ou sur un
+  projet replié, `N à faire`. yah les choisit, le centre n'a pas de règle à lui ;
 - `▸` la session affichée, `▹` une session ouverte dans cette fenêtre, hors de vue ; `↺` une session à reprendre.
 
 Une fenêtre suit tous les projets, ou seulement ceux que tu choisis ; la ligne sous le titre le dit. Clic droit sur un
@@ -57,7 +59,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 
 | Touche | Effet |
 |---|---|
-| Ctrl+Tab, Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente, dans les projets suivis : d'abord celles qui posent une question, puis les réponses non lues |
+| Ctrl+Tab, Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente, dans les projets suivis : d'abord celles qui attendent ta réponse, puis les non lues |
 | Maj+↑, Maj+↓ | session précédente ou suivante |
 | Ctrl+Maj+F | trouver une session par son nom |
 | Ctrl+Maj+T | nouvelle session dans le projet |
@@ -66,6 +68,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 | Ctrl+Maj+↑, Ctrl+Maj+↓ | monter ou descendre le rôle dans son projet |
 | Ctrl+Maj+Z | plier les projets suivis ; s'ils le sont tous, les déplier |
 | Ctrl+Maj+A | la même chose, pour tous les projets |
+| F3, ou un clic en haut de la liste | le filtre : ouvertes, t'attendent, au travail, fermées |
 | F2 | le menu : tout ce qui se fait ici, dont ce qui n'a pas de raccourci |
 | clic droit dans la liste | le menu de la ligne |
 | Ctrl+V | coller, images comprises |

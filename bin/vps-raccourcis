@@ -15,7 +15,7 @@ import tty
 ORANGE, BLEU, GRIS, ROUGE = "38;5;214", "38;5;75", "38;5;242", "38;5;209"
 GESTES = [
     ("Se déplacer", [
-        ("Ctrl+Tab", "session qui t'attend : question, puis non lue"),
+        ("Ctrl+Tab", "ce qui attend ta réponse, puis le non lu"),
         ("Ctrl+Maj+Tab", "session qui t'attend, précédente"),
         ("Maj+↑  Maj+↓", "session précédente, suivante"),
         ("Ctrl+Maj+F", "trouver une session par son nom"),
@@ -32,15 +32,16 @@ GESTES = [
     ]),
     ("Le reste", [
         ("F2", "le menu : tout ce qui se fait ici"),
+        ("F3", "ouvertes, t'attendent, au travail, fermées"),
         ("clic droit", "dans la liste : le menu de la ligne"),
         ("Ctrl+V", "coller, images comprises"),
         ("F1", "cette aide"),
     ]),
 ]
 SIGNES = [
-    ("●", ORANGE, "t'attend"), ("●", BLEU, "au travail"), ("●", GRIS, "rien de neuf"),
+    ("●", ORANGE, "t'attend"), ("●", BLEU, "au travail"), ("●", GRIS, "au repos"), ("○", GRIS, "fermé"),
     ("▸", "0", "affichée"), ("▹", "0", "ouverte ici, hors de vue"), ("↺", "0", "à reprendre"),
-    ("+2", ROUGE, "tâche à faire d'abord, et deux autres"),
+    ("+2", ROUGE, "en rouge : une tâche à faire d'abord, et deux autres"),
 ]
 
 
