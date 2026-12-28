@@ -41,9 +41,10 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
   demande de son rôle) ou n'est pas lue (un tour fini que tu n'as pas encore vu) ; point bleu, au travail, avec sa tâche
   en cours ; point gris, au repos, sur une seule ligne. Ctrl+Tab va à la prochaine qui t'attend, F3 ne montre qu'elles ;
 - sur un projet replié, le point orange dit combien de ses sessions t'attendent ;
-- sous un sous-manager, « son équipe », repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, elle
+- sous un sous-manager, son équipe, par son nom, repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, elle
   montre encore ceux qui t'attendent ou ont une tâche à faire d'abord, et le point bleu dit combien d'autres y
   travaillent ; ailleurs, ses rôles disent « sous … » ;
+- « aussi dans … » : l'équipe où un rôle intervient en plus de la sienne ; il n'a qu'une place, sous son chef ;
 - à droite, depuis quand la session est dans cet état ;
 - en rouge sous une session : sa tâche la plus pressante (★ : ta priorité), et `+N` pour les autres ; au repos, ou sur un
   projet replié, `N à faire`. yah les choisit, le centre n'a pas de règle à lui ;
