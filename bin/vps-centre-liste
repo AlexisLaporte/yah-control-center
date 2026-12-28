@@ -706,6 +706,8 @@ TENUE = r"""tenue() {
   for f in $(grep -ls "\"sessionId\":\"$sid\"" "$HOME"/.claude*/sessions/*.json); do basename "$f" .json; done > "$liste"
   ailleurs=
   for p in $(pgrep -f -- "--resume $sid"); do
+    # Le script qui cherche nomme lui aussi la conversation, ici ou dans une autre fenêtre du centre : il ne la tient pas.
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q 'vps-centre-reprise' && continue
     if ls "$HOME"/.claude*/sessions/"$p".json >/dev/null 2>&1; then
       grep -qx "$p" "$liste" && continue
       [ -n "$ailleurs" ] || ailleurs=$(SESSIONS list | python3 -c 'import json, sys
