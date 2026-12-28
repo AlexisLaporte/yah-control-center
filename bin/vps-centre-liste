@@ -1794,25 +1794,21 @@ def lignes_membres(roles, chef, projet, en_haut):
 
 
 def lignes_son_equipe(role, membres, roles, projet, en_haut):
-    """« son équipe », repliée par défaut. Repliée, elle dit combien y travaillent et ce qui presse, et garde dessous
-    ce qui ne doit pas se perdre : la session affichée, et un rôle fermé qui attend la personne."""
+    """« son équipe », repliée par défaut. Repliée, elle dit combien y travaillent, et garde dessous ce qui ne doit pas
+    se perdre : la session affichée, ce qui attend la personne, et les rôles qui ont une tâche à faire d'abord."""
     quoi = f"équipe {role}"
     deplie = bool(fermes.get(quoi))
     dessous, comptes = [], ()
     if deplie:
         dessous = lignes_membres(roles, role, projet, en_haut)
     else:
-        affichees = [(r, x) for r in membres for x in r["open"] if est_affichee(x)]
-        attendent = [r for r in membres if not r["open"] and r["attend"]["open"]]
-        dessous = [ligne for r, x in affichees for ligne in lignes_dans_projet(r["role"], x, r, en_haut)] + [ligne_fermee(r) for r in attendent]
-        dits = {r["role"] for r, _ in affichees} | {r["role"] for r in attendent} \
-            | {r["role"] for r in membres if any(x["sid"] in en_haut for x in r["open"])}
-        travail = sum(1 for r in membres for x in r["open"] if etat(x) == "travail" and not masquee(x) and not est_affichee(x))
-        comptes = a_faire(sum(r["urgent"]["count"] for r in membres if r["role"] not in dits)) \
-            + (((f"● {travail}", 3),) if travail else ())
-    nom = "son équipe"
-    if len(comptes) < 2:  # sinon, tout doit tenir dans une liste étroite
-        nom += f" · {len(membres)}" + ("" if comptes else " rôles" if len(membres) > 1 else " rôle")
+        def ressort(r, x):
+            return est_affichee(x) or not masquee(x) and (etat(x) in ("attend", "non lu") or r["urgent"]["count"] > 0)
+        dessous = [ligne for r in membres for x in r["open"] if ressort(r, x) for ligne in lignes_dans_projet(r["role"], x, r, en_haut)] \
+            + [ligne_fermee(r) for r in membres if not r["open"] and (r["attend"]["open"] or r["urgent"]["count"])]
+        travail = sum(1 for r in membres for x in r["open"] if etat(x) == "travail" and not masquee(x) and not ressort(r, x))
+        comptes = ((f"● {travail}", 3),) if travail else ()
+    nom = f"son équipe · {len(membres)}" + ("" if comptes else " rôles" if len(membres) > 1 else " rôle")
     titre = Ligne(f"  {'▾' if deplie else '▸'} {nom}", curses.A_DIM, 0, "",
                   ("fermes", quoi, projet), comptes)
     return [titre, *(ligne._replace(retrait=ligne.retrait + 2) for ligne in dessous)]
