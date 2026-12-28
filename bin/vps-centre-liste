@@ -38,6 +38,7 @@ en tient la liste. F2 ouvre le menu de tous les gestes. Dans la liste elle-même
 import curses
 import datetime
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -63,7 +64,9 @@ LISTE = os.environ.get("KITTY_WINDOW_ID") or sys.exit("vps-centre-liste : hors d
 # Le dossier d'exécution de l'utilisateur (0700) : les fichiers partagés entre les listes et la
 # connexion ssh maîtresse n'ont rien à faire dans /tmp, où d'autres comptes écrivent.
 RUN = os.environ.get("XDG_RUNTIME_DIR") or sys.exit("vps-centre-liste : XDG_RUNTIME_DIR absent")
-PARTAGE = os.path.join(RUN, f"vps-centre-{ID}.team.json")  # dernière lecture de yah et onglets
+PARTAGE = os.path.join(RUN, f"vps-centre-{ID}.team.json")  # l'équipe et les onglets de cette fenêtre
+EQUIPE = os.path.join(RUN, "vps-centre-equipe.json")  # la dernière lecture de yah, commune à toutes les fenêtres du poste
+PERIODE = 3  # secondes entre deux lectures de yah
 CHOIX = os.path.join(RUN, f"vps-centre-{ID}.choix.json")  # ligne choisie, groupes repliés
 
 ETAT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "vps-centre")
@@ -180,7 +183,7 @@ def afficher(nom, commande=None, cwd=None):
         with verrou:
             equipe["onglets"] = dict(equipe["onglets"], **{nom: w})
             equipe["affichee"] = nom
-    threading.Thread(target=relire, daemon=True).start()
+    threading.Thread(target=relire, args=(False,), daemon=True).start()
 
 
 def garer(nom, commande):
@@ -215,7 +218,7 @@ def fermer(nom):
         w = equipe["onglets"].get(nom)
     if w is not None and nom != "accueil":
         kitty("close-window", "--match", f"id:{w}")
-        threading.Thread(target=relire, daemon=True).start()
+        threading.Thread(target=relire, args=(False,), daemon=True).start()
 
 
 class SansRedirection(urllib.request.HTTPRedirectHandler):
@@ -244,12 +247,39 @@ def attente(r):
     return {k: r["waitsPerson"][k] for k in ("open", "blocking")}
 
 
-def relire():
-    """Lit yah et les onglets, et l'écrit pour toutes les listes de la fenêtre."""
-    req = requete("/team")
+def date_de(chemin):
     try:
-        with YAH.open(req, timeout=15) as r:
-            d = json.load(r)
+        return os.stat(chemin).st_mtime
+    except FileNotFoundError:
+        return 0.0
+
+
+def lire_equipe(neuve):
+    """L'équipe telle que yah la rend, lue une fois pour toutes les fenêtres du poste : la première qui la trouve
+    périmée la lit, les autres l'attendent (verrou) et reprennent sa lecture. neuve : relue de toute façon, après une
+    écriture. Un échec se partage aussi : yah en panne n'est pas redemandé par chaque fenêtre."""
+    with open(EQUIPE + ".verrou", "a") as verrou_fichier:
+        fcntl.flock(verrou_fichier, fcntl.LOCK_EX)
+        if neuve or time.time() - date_de(EQUIPE) >= PERIODE:
+            try:
+                with YAH.open(requete("/team"), timeout=15) as r:
+                    lue = {"equipe": json.load(r)}
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                lue = {"erreur": str(e)}
+            ecrire(EQUIPE, lue)
+        else:
+            with open(EQUIPE) as f:
+                lue = json.load(f)
+    if "erreur" in lue:
+        raise OSError(lue["erreur"])
+    return lue["equipe"]
+
+
+def relire(neuve=True):
+    """L'équipe (lire_equipe) et les onglets, écrits pour la liste de la fenêtre. neuve=False : seuls les onglets ont
+    changé, ou c'est l'heure de relire."""
+    try:
+        d = lire_equipe(neuve)
         for role in (x for g in d["groups"] for x in g["roles"]):
             role["attend"] = attente(role)
             role["urgent"]["count"], role["urgent"]["first"]  # absents : la forme a changé, erreur dite ici
@@ -274,25 +304,12 @@ def anciens_noms(groupes):
 
 
 def lire_yah():
-    """Une seule liste de la fenêtre relit yah toutes les 3 s (verrou) ; toutes reprennent sa lecture."""
-    verrou_fichier = open(PARTAGE + ".verrou", "a")
+    """La fenêtre suit la lecture commune : dès qu'elle change, sinon toutes les PERIODE secondes."""
     vu = 0.0
     while True:
-        try:
-            date = os.stat(PARTAGE).st_mtime
-        except FileNotFoundError:
-            date = 0.0
-        if time.time() - date >= 3:
-            try:
-                fcntl.flock(verrou_fichier, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass
-            else:
-                try:
-                    if not os.path.exists(PARTAGE) or time.time() - os.stat(PARTAGE).st_mtime >= 3:
-                        relire()
-                finally:
-                    fcntl.flock(verrou_fichier, fcntl.LOCK_UN)
+        date = date_de(PARTAGE)
+        if time.time() - date >= PERIODE or date_de(EQUIPE) > date:
+            relire(neuve=False)
         try:
             date = os.stat(PARTAGE).st_mtime
             if date != vu:
