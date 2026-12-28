@@ -66,6 +66,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 | Ctrl+Maj+F | trouver une session par son nom |
 | Ctrl+Maj+T | nouvelle session dans le projet |
 | Ctrl+Maj+X | fermer la vue ; la session continue |
+| Ctrl+Maj+Q | couper la session affichée, ou clore son projet : un menu demande lequel |
 | Ctrl+Maj+M | masquer la session affichée et passer à la suivante, ou la démasquer |
 | Ctrl+Maj+↑, Ctrl+Maj+↓ | monter ou descendre le rôle dans son projet |
 | Ctrl+Maj+Z | plier les projets suivis ; s'ils le sont tous, les déplier |
