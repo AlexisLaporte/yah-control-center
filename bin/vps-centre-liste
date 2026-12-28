@@ -1740,7 +1740,8 @@ def lignes_son_equipe(role, membres, roles, projet, en_haut, sous_lui):
     deplie = bool(fermes.get(quoi))
     dessous, comptes = [], ()
     if deplie:
-        dessous = lignes_membres(roles, role, projet, en_haut)
+        dessous = lignes_membres(roles, role, projet, en_haut) \
+            or [Ligne("en haut, dans « T'attendent »", curses.A_DIM, 0, None, ("fermes", quoi, projet))]
     else:
         affichees = [(r, x) for r in membres for x in r["open"] if est_affichee(x) and x["sid"] not in en_haut]
         attendent = [r for r in membres if not r["open"] and r["attend"]["open"]]
@@ -1749,11 +1750,9 @@ def lignes_son_equipe(role, membres, roles, projet, en_haut, sous_lui):
             | {r["role"] for r in membres if any(x["sid"] in en_haut for x in r["open"])}
         travail = sum(1 for r in membres for x in r["open"] if etat(x) == "travail" and not masquee(x) and not est_affichee(x))
         comptes = a_faire(sum(r["urgent"]["count"] for r in membres if r["role"] not in dits)) \
-            + (((f"{travail} au travail", 3),) if travail else ())
+            + (((f"● {travail}", 3),) if travail else ())
     nom = "son équipe" if sous_lui else f"équipe de {role}"
-    if len(comptes) > 1:  # tout doit tenir dans une liste étroite
-        nom = "équipe" if sous_lui else nom
-    else:
+    if len(comptes) < 2:  # sinon, tout doit tenir dans une liste étroite
         nom += f" · {len(membres)}" + ("" if comptes else " rôles" if len(membres) > 1 else " rôle")
     titre = Ligne(f"  {'▾' if deplie else '▸'} {nom}", curses.A_DIM, 0, "",
                   ("fermes", quoi, projet), comptes)
