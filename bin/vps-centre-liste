@@ -1486,19 +1486,34 @@ def a_voir_ici(x, cachees):
     return dans_ce_centre(x) or not vue["tout"] and tmux_vps(x) is not None
 
 
+saut = {"sid": None, "rang": 0}  # la dernière session où Ctrl+Tab a mené, et son rang
+
+
 def suivante_a_voir(pas):
-    """Ctrl+Tab ou Ctrl+Alt+Tab (pas 1), Ctrl+Maj+Tab (-1) : la session à voir suivante (a_voir_ici), aussitôt
-    affichée."""
+    """Ctrl+Tab (pas 1) ou Ctrl+Maj+Tab (-1) : la session à voir suivante (a_voir_ici), aussitôt affichée. Un seul
+    tour : d'abord celles qu'arrête une question (rang 0), puis les tours finis non lus (rang 1), chacune dans l'ordre
+    de la liste. Il avance à chaque appui, puisqu'une question reste à voir jusqu'à sa réponse ; il part du début
+    depuis une session où il n'a pas mené, sauf si elle est elle-même à voir."""
     toutes = sessions_dans_l_ordre()
     cachees = rangees()
-    ordre = [i for i, (_, x) in enumerate(toutes) if a_voir_ici(x, cachees)]
-    if not ordre:
+
+    def rang(x):
+        return 0 if x.get("waiting") == "question" else 1
+
+    tour = sorted((rang(x), i) for i, (_, x) in enumerate(toutes) if a_voir_ici(x, cachees))
+    if not tour:
         dire("rien à voir dans cette fenêtre")
         return
-    ici = next((i for i, (_, x) in enumerate(toutes) if est_affichee(x)), -1)
-    apres = [i for i in ordre if (i > ici if pas > 0 else i < ici)]
-    cible = (apres[0] if pas > 0 else apres[-1]) if apres else (ordre[0] if pas > 0 else ordre[-1])
-    nom, x = toutes[cible]
+    ici = None
+    for i, (_, x) in enumerate(toutes):
+        if est_affichee(x):
+            # Lue en s'y arrêtant, elle a quitté le tour : sa place d'alors compte encore.
+            ici = (rang(x), i) if (rang(x), i) in tour else (saut["rang"], i) if saut["sid"] == x["sid"] else None
+            break
+    apres = [] if ici is None else [p for p in tour if (p > ici if pas > 0 else p < ici)]
+    r, i = (apres or tour)[0 if pas > 0 else -1]
+    nom, x = toutes[i]
+    saut.update(sid=x["sid"], rang=r)
     choisie["cle"] = cle(("session", nom, x))
     agir(("session", nom, x))
 

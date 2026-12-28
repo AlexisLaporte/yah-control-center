@@ -57,7 +57,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 
 | Touche | Effet |
 |---|---|
-| Ctrl+Tab (ou Ctrl+Alt+Tab), Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente, dans les projets suivis |
+| Ctrl+Tab, Ctrl+Maj+Tab | session qui t'attend, suivante ou précédente, dans les projets suivis : d'abord celles qui posent une question, puis les réponses non lues |
 | Maj+↑, Maj+↓ | session précédente ou suivante |
 | Ctrl+Maj+F | trouver une session par son nom |
 | Ctrl+Maj+T | nouvelle session dans le projet |
