@@ -23,7 +23,7 @@ GESTES = [
     ("Ouvrir, fermer", [
         ("Ctrl+Maj+T", "nouvelle session dans le projet"),
         ("Ctrl+Maj+X", "fermer la vue (la session continue)"),
-        ("Ctrl+Maj+Q", "couper la session, ou clore le projet"),
+        ("Ctrl+Maj+Q", "couper la session (à reprendre)"),
     ]),
     ("Ranger", [
         ("Ctrl+Maj+M", "masquer la session, ou la démasquer"),

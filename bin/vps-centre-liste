@@ -782,13 +782,6 @@ def confirmer_cloture(nom, ouvertes):
         target=clore_projet, args=(nom, ouvertes), daemon=True).start()), ("Annuler", lambda: None)], 1)
 
 
-def cloture(nom, g):
-    """[« Clore le projet »] si le projet g, nommé nom, a des sessions ouvertes."""
-    ouvertes = [(r["role"], x) for r in (g or {}).get("roles", []) for x in r["open"]]
-    n = len(ouvertes)
-    return [(f"Clore le projet ({n} session{'s' if n > 1 else ''})…", lambda: confirmer_cloture(nom, ouvertes))] if n else []
-
-
 HELPER = reglages.lire("commandes.relancer")  # claude-helper, même chemin sur chaque machine ; None : pas de « Redémarrer »
 REDEMARRAGE = {3: "plus ouverte", 4: "ni lanceur ni fenêtre kitty : à relancer à la main"}
 
@@ -1947,7 +1940,10 @@ def choses_du_menu(action):
             choses.append(("Reprendre une fenêtre fermée…", proposer_fenetres))
             choses.append(("Rouvrir un rôle archivé…", lambda: rouvrir_archive(action)))
         ouvertes = [x for r in (g or {}).get("roles", []) for x in r.get("open", [])]
-        choses += cloture(action[1], g)
+        if ouvertes:
+            a_couper = [(r["role"], x) for r in g["roles"] for x in r["open"]]
+            choses.append((f"Clore le projet ({len(ouvertes)} session{'s' if len(ouvertes) > 1 else ''})…",
+                           lambda: confirmer_cloture(action[1], a_couper)))
         if ouvertes and HELPER:
             choses.append((f"Redémarrer {'ses ' + str(len(ouvertes)) + ' sessions' if len(ouvertes) > 1 else 'sa session'}", lambda: threading.Thread(
                 target=redemarrer, args=(ouvertes,), daemon=True).start()))
@@ -1979,20 +1975,13 @@ def fermer_vue():
     fermer(affichee) if affichee and affichee != "accueil" else dire("l'accueil reste ouvert")
 
 
-def couper_ou_clore():
-    """Ctrl+Maj+Q : couper la session affichée, ou clore son projet, au choix ; rien ne s'arrête sans Entrée."""
+def couper_affichee():
+    """Ctrl+Maj+Q : coupe la session affichée, à reprendre plus tard ; elle refuse si elle travaille ou pose une question."""
     ici = next(((n, x) for n, x in sessions_dans_l_ordre() if est_affichee(x)), None)
-    if not ici or ici[1]["machine"] not in (TERMINAL, ICI):
+    if ici:
+        threading.Thread(target=arreter, args=ici, daemon=True).start()
+    else:
         dire("pas de session à couper ici")
-        revenir_a_droite()
-        return
-    nom, s = ici
-    projet = projet_de(("session", nom, s))
-    with verrou:
-        g = next((g for g in equipe["groupes"] if g["group"] is not None and NOMS.get(g["group"], g["group"]) == projet), None)
-    choses = [(f"Couper « {nom} »", lambda: threading.Thread(target=arreter, args=(nom, s), daemon=True).start()),
-              *cloture(projet, g), ("Annuler", lambda: None)]
-    menu.update(choses=choses, choix=0, zones=[], y=2, y_ligne=2, retour=True)
 
 
 def aller_voisine(pas):
@@ -2369,7 +2358,7 @@ def main(scr):
         elif k == 24:  # Ctrl+Maj+X
             fermer_vue()
         elif k == 5:  # Ctrl+Maj+Q
-            couper_ou_clore()
+            couper_affichee()
         elif k == curses.KEY_MOUSE:
             try:
                 _, mx, my, _, b = curses.getmouse()
