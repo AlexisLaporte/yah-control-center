@@ -1544,7 +1544,7 @@ def est_affichee(s, affichee=None):
 
 def lignes_session(nom, x, r=None):
     """Une session : son nom et depuis quand elle est dans son état. Dessous, si elle attend la personne ou travaille :
-    son état, sa tâche en cours, et ce qui presse. Au repos ou masquée, une seule ligne."""
+    ce qu'elle attend, sa tâche en cours, et ce qui presse. Au repos ou masquée, une seule ligne."""
     e = etat(x)
     cachee, actuelle = masquee(x), est_affichee(x)
     marque = "▸ " if actuelle else "▹ " if dans_ce_centre(x) else "  "
@@ -1567,13 +1567,14 @@ def lignes_session(nom, x, r=None):
             f"{n} bloquante{'s' if n > 1 else ''}" if bloque else f"{n} demande{'s' if n > 1 else ''}"
         return [tete, Ligne(f" · {ou}", curses.A_DIM, 0, None, action, mot=("attend ta réponse", 6 if bloque else 2)),
                 *filter(None, [r and ligne_demande(r, action)])]
-    mot = ("non lu", 2) if e == "non lu" else ("au travail", 3)
     encours, presse = (r["now"], r["urgent"]) if r else (None, None)
+    # Au travail, le point bleu suffit : dessous, seulement la tâche en cours.
+    mot, tiret = (("non lu", 2), " · ") if e == "non lu" else (None, "  ")
     if encours and presse["first"] and presse["first"]["id"] == encours["id"]:  # la même tâche : dite une fois, en rouge
         reste = ((f"+{presse['count'] - 1}", 6),) if presse["count"] > 1 else ()
-        return [tete, Ligne(f" · {'★ ' if encours['starred'] else ''}{encours['subject']}", 0, 6, None, action, reste, mot=mot)]
-    return [tete, Ligne(f" · {encours['subject']}" if encours else "", curses.A_DIM, 0, None, action, mot=mot),
-            *filter(None, [r and ligne_demande(r, action)])]
+        return [tete, Ligne(f"{tiret}{'★ ' if encours['starred'] else ''}{encours['subject']}", 0, 6, None, action, reste, mot=mot)]
+    dessous = [Ligne(f"{tiret}{encours['subject']}" if encours else "", curses.A_DIM, 0, None, action, mot=mot)] if encours or mot else []
+    return [tete, *dessous, *filter(None, [r and ligne_demande(r, action)])]
 
 
 def ligne_fermee(r):
