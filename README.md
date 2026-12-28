@@ -38,7 +38,7 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 ## Lire la liste
 
 - en haut, « T'attendent » : les sessions qui attendent ta réponse (une question à l'écran, ou une demande de leur rôle),
-  puis les non lues (un tour fini que tu n'as pas encore vu), point orange ;
+  puis les non lues (un tour fini que tu n'as pas encore vu), point orange ; elles gardent aussi leur place dans leur projet ;
 - puis chaque projet : point bleu, au travail, avec sa tâche en cours ; point gris, au repos, sur une seule ligne ;
 - sous un sous-manager, « son équipe », repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, le
   point bleu dit combien y travaillent ; ailleurs, ses rôles disent « sous … » ;
