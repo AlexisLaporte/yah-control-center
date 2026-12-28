@@ -45,8 +45,8 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 
 Une fenêtre suit tous les projets, ou seulement ceux que tu choisis ; la ligne sous le titre le dit. Clic droit sur un
 projet : « Ne suivre que lui », « Suivre aussi », « Ne plus suivre », « Suivre tous les projets ». Un projet suivi est
-en haut, en gras, avec ses alertes ; les autres sont dessous, repliés, grisés, sans alerte. Un clic simple sur un projet
-le plie ou le déplie, sans changer ce que la fenêtre suit.
+en haut, avec ses alertes, et en gras tant qu'une de ses sessions t'attend ; les autres sont dessous, repliés, grisés,
+sans alerte. Un clic simple sur un projet le plie ou le déplie, sans changer ce que la fenêtre suit.
 
 « Clore le projet », au même menu, coupe toutes ses sessions ouvertes après confirmation. Chacune garde sa conversation,
 à reprendre d'un clic ; celles qui travaillent ou posent une question restent ouvertes, et la liste les nomme.

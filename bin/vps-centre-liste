@@ -19,7 +19,7 @@ et au-dessus des fermées ; un clic y va quand même. Dans un projet : ouvertes 
 masquées, fermées, chacune dans l'ordre des rôles.
 Une fenêtre suit tous les projets, ou seulement ceux choisis au menu (clic droit sur un projet) : « Ne suivre
 que lui », « Suivre aussi », « Ne plus suivre » (vues fermées, sessions intactes), « Suivre tous les projets ».
-Un projet suivi est en haut, en gras, compté ; les autres sont dessous, repliés, grisés, sans aucune alerte. La
+Un projet suivi est en haut, compté, en gras tant qu'une de ses sessions t'attend ; les autres sont dessous, repliés, grisés, sans aucune alerte. La
 ligne sous le titre dit ce que la fenêtre suit. Seul le menu change le suivi : Entrée ou un clic sur un
 projet le plie ou le déplie, rien d'autre. « Ouvrir toutes ses sessions ici » ouvre chacune de ses sessions du
 serveur, et le suit.
@@ -1562,6 +1562,14 @@ def lignes_a_afficher():
     return lignes_equipe()
 
 
+def style_projet(nom, sessions):
+    """Grisé : la fenêtre ne le suit pas. Suivi : en gras tant qu'une de ses sessions non masquées t'attend, normal
+    une fois tout lu."""
+    if not suit(nom):
+        return curses.A_DIM
+    return curses.A_BOLD if any(a_voir(x) and not masquee(x) for x in sessions) else curses.A_NORMAL
+
+
 def lignes_equipe():
     """[(texte, attr, couleur, icone, action, badge)] : chaque projet avec ses rôles ouverts, ses rôles
     fermés repliés derrière « + n fermés » ; puis les sessions sans rôle.
@@ -1585,7 +1593,7 @@ def lignes_equipe():
         tete = f"{'▸' if plie else '▾'} {nom} {len(ouverts)}/{len(roles)}"
         signale = suit(nom)
         presse = sum(r["urgent"]["count"] for r in roles) if plie else 0  # déplié, ses rôles le disent
-        out.append((tete, curses.A_BOLD if signale else curses.A_BOLD | curses.A_DIM,
+        out.append((tete, style_projet(nom, [x for r in ouverts for x in r["open"]]),
                     0, "", ("groupe", nom, bool(ouverts), sessions),
                     badge(tous) + ([(f"{presse} à faire", 6)] if presse else []) if signale else []))
         if plie:  # replié : rien dessous, même ses sessions ouvertes ici
@@ -1622,7 +1630,7 @@ def lignes_equipe():
         nom = SANS_ROLE
         plie = est_plie(nom, seules)
         out.append((f"{'▸' if plie else '▾'} {nom} {len(seules)}",
-                    curses.A_BOLD if suit(nom) else curses.A_BOLD | curses.A_DIM, 0, "",
+                    style_projet(nom, seules), 0, "",
                     ("groupe", nom, True, [tmux_vps(x) for x in seules]), None))
         if not plie:
             out.extend(ligne_session(x.get("name") or x["sid"][:8], x, RIEN)
