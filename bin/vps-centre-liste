@@ -78,6 +78,7 @@ ETAT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.l
 # vue ouverte pour la dernière fois (garder_vivante). JOURNAL : les plantages de la liste.
 FENETRES = os.path.join(ETAT, "fenetres")
 JOURNAL = os.path.join(ETAT, "plantages.log")
+GESTES = os.path.join(ETAT, "gestes.log")  # ce que la liste a dit de chaque geste
 
 CONF = reglages.client_yah()
 ICI = CONF["machine"]  # la machine de ce poste, telle que yah la nomme
@@ -165,7 +166,7 @@ def afficher(nom, commande=None, cwd=None):
             else:
                 r = kitty("launch", "--type=tab", "--keep-focus", "--var", "centre=cale", "sleep", "infinity")
                 if r.returncode != 0:
-                    dire(f"kitty : {r.stderr.strip()[:60] or 'garage impossible'}")
+                    dire(f"kitty : {r.stderr.strip()[:110] or 'garage impossible'}")
                     return
                 garage = f"window_id:{r.stdout.strip()}"
             kitty("detach-window", "--match", f"id:{d['affichee'][1]}", "--target-tab", garage)
@@ -178,7 +179,7 @@ def afficher(nom, commande=None, cwd=None):
             r = kitty("launch", "--match", f"window_id:{LISTE}", "--type=window", "--var", "centre=terminal",
                       "--var", f"centre_session={nom}", *(["--cwd", cwd] if cwd else []), *commande)
             if r.returncode != 0:
-                dire(f"kitty : {r.stderr.strip()[:60] or 'terminal impossible'}")
+                dire(f"kitty : {r.stderr.strip()[:110] or 'terminal impossible'}")
                 return
             w = int(r.stdout.strip())
         kitty("focus-window", "--match", f"id:{w}")
@@ -204,12 +205,12 @@ def garer(nom, commande):
             r = kitty("launch", "--type=tab", "--keep-focus", "--var", "centre=cale", "sleep", "infinity")
             cale = r.stdout.strip() if r.returncode == 0 else None
         if cale is None:
-            dire(f"kitty : {r.stderr.strip()[:60] or 'garage impossible'}")
+            dire(f"kitty : {r.stderr.strip()[:110] or 'garage impossible'}")
             return False
         r = kitty("launch", "--match", f"window_id:{cale}", "--type=window", "--keep-focus",
                   "--var", "centre=terminal", "--var", f"centre_session={nom}", *commande)
         if r.returncode != 0:
-            dire(f"kitty : {r.stderr.strip()[:60] or 'terminal impossible'}")
+            dire(f"kitty : {r.stderr.strip()[:110] or 'terminal impossible'}")
             return False
         with verrou:
             equipe["onglets"] = dict(equipe["onglets"], **{nom: int(r.stdout.strip())})
@@ -520,22 +521,42 @@ def reprendre_choix():
 # ---- les gestes ------------------------------------------------------------------------------
 
 def dire(texte):
-    message["texte"], message["jusqua"] = texte, time.time() + 6
+    """Le texte au bas de la liste : dix secondes, ou jusqu'au suivant pour un geste en cours (« … »). Gardé au journal
+    des gestes : un échec se relit."""
+    message["texte"], message["jusqua"] = texte, time.time() + (120 if texte.endswith("…") else 10)
+    try:
+        os.makedirs(ETAT, exist_ok=True)
+        with open(GESTES, "a") as f:
+            f.write(f"{time.strftime('%d/%m %H:%M:%S')} liste {ID} : {texte}\n")
+    except OSError:
+        pass  # le disque plein ne doit pas arrêter la liste ; le texte est à l'écran
+
+
+def geste_echoue(args):
+    """Une erreur dans un geste lancé à part : dite, et gardée avec son détail. Sans cela, il s'arrêtait en silence."""
+    import traceback
+    detail = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+    with open(JOURNAL, "a") as f:
+        f.write(f"--- {time.strftime('%d/%m %H:%M:%S')} geste, liste {ID}\n{detail}")
+    dire("pas de réponse à temps, geste arrêté" if args.exc_type is subprocess.TimeoutExpired else f"geste arrêté : {args.exc_value!r}")
+
+
+threading.excepthook = geste_echoue
 
 
 MAITRE = os.path.join(RUN, "vps-centre-ssh-%r@%h:%p")
 
 
-def distant(machine, script):
-    """Lance un script shell sur une machine par ssh ; rend sa sortie, ou None s'il a échoué."""
+def distant(machine, script, delai=30):
+    """Lance un script shell sur une machine par ssh ; rend sa sortie, ou None s'il a échoué. delai : en secondes."""
     # Une connexion maîtresse, ouverte au lancement et gardée 4 h : chaque geste évite la poignée de main par le
     # tunnel Cloudflare (environ 1 s), et ne coûte plus qu'un aller-retour.
     r = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
                         "-o", "ControlMaster=auto", "-o", f"ControlPath={MAITRE}", "-o", "ControlPersist=4h",
                         SSH[machine], script],
-                       capture_output=True, **DETACHE, text=True, timeout=30)
+                       capture_output=True, **DETACHE, text=True, timeout=delai)
     if r.returncode != 0:
-        dire(f"{machine} : {(r.stderr or r.stdout).strip()[:60] or 'échec'}")
+        dire(f"{machine} : {(r.stderr or r.stdout).strip()[:110] or 'échec'}")
         return None
     return r.stdout
 
@@ -550,8 +571,10 @@ def ouvrir(nom):
 
 
 def onglet(nom, commande, cwd=None):
-    """Une session nouvelle de ce poste, commande lancée dans cwd, à droite de la liste."""
-    afficher(nom, commande, cwd)
+    """Une session nouvelle de ce poste, commande lancée dans cwd, à droite de la liste. Toujours une fenêtre neuve, au
+    nom libre suivant : celle d'une session quittée garde un shell sous ce nom, et afficher la ramènerait sans rien lancer."""
+    pris = disposition()["sessions"]
+    afficher(next(n for n in (nom, *(f"{nom} {i}" for i in range(2, 1000))) if n not in pris), commande, cwd)
 
 
 def nom_tmux(nom):
@@ -726,12 +749,12 @@ def arreter(role, s):
     dire(f"{role} : coupure sur {s['machine']}…")
     commande = f"{SESSIONS} stop {sid}"
     if s["machine"] == TERMINAL:
-        sortie = distant(TERMINAL, commande)
+        sortie = distant(TERMINAL, commande, 60)
     else:
         r = subprocess.run(["bash", "-c", commande], capture_output=True, **DETACHE, text=True, timeout=60)
         sortie = r.stdout if r.returncode == 0 else None
         if sortie is None:
-            dire(f"{role} : {(r.stderr or r.stdout).strip()[:60] or 'coupure refusée'}")
+            dire(f"{role} : {(r.stderr or r.stdout).strip()[:110] or 'coupure refusée'}")
     if sortie is not None:
         dire(f"{role} : coupée sur {s['machine']}")
     relire()
@@ -890,16 +913,17 @@ def deplacer_ouverte(role, s, cible):
     dire(f"{role} : arrêt sur {source}…")
     commande = f"{SESSIONS} stop {sid}"
     if source == TERMINAL:
-        if distant(TERMINAL, commande) is None:
+        if distant(TERMINAL, commande, 60) is None:
             return
     else:
         r = subprocess.run(["bash", "-c", commande], capture_output=True, **DETACHE, text=True, timeout=60)
         if r.returncode != 0:
-            dire(f"{role} : {(r.stderr or r.stdout).strip()[:60] or 'arrêt refusé'}")
+            dire(f"{role} : {(r.stderr or r.stdout).strip()[:110] or 'arrêt refusé'}")
             return
     dire(f"{role} : attente de la fermeture dans yah…")
-    for _ in range(40):  # 2 min : la machine publie au plus toutes les 2 min, aussitôt d'ordinaire
-        time.sleep(3)
+    fin = time.time() + 120  # la machine publie au plus toutes les 2 min, aussitôt d'ordinaire
+    while time.time() < fin:
+        time.sleep(1)
         relire()
         with open(PARTAGE) as f:
             d = json.load(f)
@@ -2081,7 +2105,11 @@ def dessiner(scr, lignes, choix, haut):
         dessiner_ligne(scr, debut + i - haut, w, ligne, i == choix)
         zones.append((debut + i - haut, i))
     if time.time() < message["jusqua"]:
-        scr.addnstr(h - 1, 0, message["texte"], w - 1, curses.A_DIM)
+        # Un texte plus large que la liste prend une ou deux lignes de plus : la raison d'un refus est à la fin.
+        texte = message["texte"][:3 * (w - 2)]
+        bouts = [texte[i:i + w - 2] for i in range(0, len(texte), w - 2)]
+        for i, bout in enumerate(bouts):
+            scr.addnstr(h - len(bouts) + i, 0, bout.ljust(w - 1), w - 1, curses.A_BOLD)
     elif cherche["actif"]:
         scr.addnstr(h - 1, 1, "Entrée : y aller · ↑↓ · Échap : annuler", w - 2, curses.A_DIM)
     else:
