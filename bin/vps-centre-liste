@@ -1363,7 +1363,8 @@ def marquer_lue(s):
 
 # Passer d'une session à l'autre (Maj+↑↓) sans s'arrêter ne les marque pas lues : il y faut ce nombre de
 # secondes (réglage liste.lue_apres, relu quand le fichier change).
-delai = {"date": None, "secondes": 2}
+LUE_APRES = 1
+delai = {"date": None, "secondes": LUE_APRES}
 regard = {"sid": None, "depuis": 0.0}
 
 
@@ -1376,7 +1377,7 @@ def lue_apres():
         delai["date"] = date
         try:
             v = reglages.lire("liste.lue_apres")
-            delai["secondes"] = 2 if v is None else v
+            delai["secondes"] = LUE_APRES if v is None else v
         except SystemExit as e:  # fichier fautif : dit, et la valeur d'avant reste
             dire(str(e).split("config.toml : ")[-1])
     return delai["secondes"]
@@ -1477,14 +1478,17 @@ def rangees():
 
 
 def a_voir_ici(x, cachees):
-    """À voir, ouverte dans cette fenêtre, ni masquée ni rangée (cachees : rangees()) : ce que parcourt
-    Ctrl+Tab et que compte le haut de la liste."""
-    return a_voir(x) and not masquee(x) and x["sid"] not in cachees and dans_ce_centre(x)
+    """À voir, ni masquée ni rangée (cachees : rangees()) : ce que parcourt Ctrl+Tab et que compte le haut de la
+    liste. Une fenêtre qui a choisi ses projets les prend toutes, même pas encore ouvertes ici si elles
+    peuvent l'être (tmux du serveur) ; celle qui suit tout, seulement les siennes."""
+    if not a_voir(x) or masquee(x) or x["sid"] in cachees:
+        return False
+    return dans_ce_centre(x) or not vue["tout"] and tmux_vps(x) is not None
 
 
 def suivante_a_voir(pas):
-    """Ctrl+Tab (pas 1) ou Ctrl+Maj+Tab (-1) : la session à voir suivante parmi celles de cette fenêtre,
-    hors masquées, aussitôt affichée."""
+    """Ctrl+Tab ou Ctrl+Alt+Tab (pas 1), Ctrl+Maj+Tab (-1) : la session à voir suivante (a_voir_ici), aussitôt
+    affichée."""
     toutes = sessions_dans_l_ordre()
     cachees = rangees()
     ordre = [i for i, (_, x) in enumerate(toutes) if a_voir_ici(x, cachees)]

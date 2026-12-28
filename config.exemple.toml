@@ -15,7 +15,7 @@ sessions = "~/yah-client/bin/sessions"
 
 [liste]
 # Secondes d'affichage avant qu'une session compte pour lue. Pris en compte aussitôt, sans rien rouvrir.
-lue_apres = 2
+lue_apres = 1
 
 [presse_papiers]
 # true : tout programme de ton compte, sur le serveur, peut lire le texte du presse-papiers de ce poste.

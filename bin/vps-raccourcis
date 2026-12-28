@@ -15,7 +15,7 @@ import tty
 ORANGE, BLEU, GRIS, ROUGE = "38;5;214", "38;5;75", "38;5;242", "38;5;209"
 GESTES = [
     ("Se déplacer", [
-        ("Ctrl+Tab", "session qui t'attend, suivante"),
+        ("Ctrl(+Alt)+Tab", "session qui t'attend, suivante"),
         ("Ctrl+Maj+Tab", "session qui t'attend, précédente"),
         ("Maj+↑  Maj+↓", "session précédente, suivante"),
         ("Ctrl+Maj+F", "trouver une session par son nom"),
