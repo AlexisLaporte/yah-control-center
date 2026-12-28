@@ -595,8 +595,8 @@ def dossier_tmux(cwd):
     return cwd[:-1] + "\\;" if cwd.endswith(";") else cwd
 
 
-def creer(nom, cwd, commande, sid=None):
-    """Une session tmux nouvelle sur le serveur (nom libre suivant si pris), puis ouverte dans un onglet. Avec sid, la
+def creer(nom, cwd, commande, garde_=None):
+    """Une session tmux nouvelle sur le serveur (nom libre suivant si pris), puis ouverte dans un onglet. Avec garde_ (garde), la
     conversation qu'elle reprend : si un processus la tient déjà, c'est sa session tmux qui s'ouvre, jamais une
     seconde. Un verrou sur le serveur : deux fenêtres du centre ne la reprennent pas en même temps."""
     c = dossier_tmux(cwd) if cwd else ""
@@ -604,10 +604,9 @@ def creer(nom, cwd, commande, sid=None):
         dire(f"{nom} : dossier refusé, il contient un caractère de contrôle")
         return
     base = shlex.quote(nom)
-    avant = f"""sid={sid}
-exec 9>"${{XDG_RUNTIME_DIR:-$HOME/.cache}}/vps-centre-reprise.verrou"; flock -w 10 9 || exit 1
-{TENUE}tenue && exit 0
-""" if sid else ""
+    avant = f"""exec 9>"${{XDG_RUNTIME_DIR:-$HOME/.cache}}/vps-centre-reprise.verrou"; flock -w 10 9 || exit 1
+{garde_}tenue && exit 0
+""" if garde_ else ""
     script = (f"{avant}n={base}; i=2; while tmux has-session -t \"=$n\" 2>/dev/null; do n={base}\" $i\"; i=$((i+1)); done; "
               f"tmux new-session -d -s \"$n\" {'-c ' + shlex.quote(c) if c else ''} {commande} 9>&- && echo \"$n\"")
     r = distant(TERMINAL, script)
@@ -695,24 +694,45 @@ def amener_ici(role, s):
     reprendre(role, {"machine": ICI, "sid": s["sid"], "cwd": s["cwd"]})
 
 
-# Le processus vivant qui tient déjà la conversation $sid, même si yah la dit fermée (arrêtée à une question avant le
-# chargement du mod, ou tout juste lancée) : écrit « tenue <session tmux> », ou « tenue » sans tmux ; rien sinon.
-# Claude Code inscrit chaque session dans <profil>/sessions/<pid>.json ; avant, seule la ligne de commande la dit.
+# Le processus vivant qui tient déjà la conversation $sid du rôle $role, même si yah la dit fermée (arrêtée à une question
+# avant le chargement du mod, tout juste lancée, ou relancée par claude-helper) : écrit « tenue <session tmux> », ou
+# « tenue » sans tmux ; rien sinon. Claude Code inscrit chaque session dans <profil>/sessions/<pid>.json ; avant, seule la
+# ligne de commande la dit. Lancé sur $sid, un processus peut en avoir changé : sous un autre compte, Claude lui donne un
+# nouvel identifiant, et c'est toujours elle ; après /clear ou /resume, la personne l'a quittée. Le rôle tranche : elle est
+# libre seulement si le mod inscrit ce processus sous un autre rôle, ou sans rôle.
+SESSIONS = reglages.lire("commandes.sessions")  # du mod, sur chaque machine
 TENUE = r"""tenue() {
   for f in $(grep -ls "\"sessionId\":\"$sid\"" "$HOME"/.claude*/sessions/*.json); do basename "$f" .json; done > "$liste"
+  ailleurs=
   for p in $(pgrep -f -- "--resume $sid"); do
-    ls "$HOME"/.claude*/sessions/"$p".json >/dev/null 2>&1 || echo "$p"
+    if ls "$HOME"/.claude*/sessions/"$p".json >/dev/null 2>&1; then
+      grep -qx "$p" "$liste" && continue
+      [ -n "$ailleurs" ] || ailleurs=$(SESSIONS list | python3 -c 'import json, sys
+print("pid", *(s["pid"] for s in json.load(sys.stdin) if (s["role"] or "").lower() != sys.argv[1].lower()))' "$role")
+      case " $ailleurs " in *" $p "*) continue;; esac
+    elif ! tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q '^[^ ]*claude ' && pgrep -P "$p" >/dev/null; then
+      continue  # un lanceur : la session, dessous, parle pour lui ; seul, il s'apprête à l'ouvrir
+    fi
+    echo "$p"
   done >> "$liste"
+  # Entre l'arrêt et la reprise, claude-helper n'a que son lanceur : sa demande de relance, écrite sous son pid.
+  relances="${XDG_STATE_HOME:-$HOME/.local/state}/claude-helper/relaunch"
+  for f in $(grep -lsx "$sid" "$relances"/*); do basename "$f"; done >> "$liste"
   while read -r p; do
     env=$(tr '\0' '\n' < "/proc/$p/environ") 2>/dev/null || continue
     volet=$(printf '%s\n' "$env" | sed -n 's/^TMUX_PANE=//p')
     if [ -n "$volet" ]; then n=$(tmux display-message -p -t "$volet" '#{session_name}' 2>/dev/null) && { echo "tenue $n"; return 0; }
-    elif tr '\0' ' ' < "/proc/$p/cmdline" | grep -q '^[^ ]*claude '; then echo tenue; return 0; fi
+    elif [ -e "$relances/$p" ] || tr '\0' ' ' < "/proc/$p/cmdline" | grep -Eq '^[^ ]*claude |claude-helper profile run '; then echo tenue; return 0; fi
   done < "$liste"
   return 1
 }
 liste=$(mktemp); trap 'rm -f "$liste"' EXIT
-"""
+""".replace("SESSIONS list", f"{SESSIONS} list")
+
+
+def garde(role, sid):
+    """Ce que TENUE lit : le rôle et sa conversation."""
+    return f"role={shlex.quote(role)}\nsid={sid}\n{TENUE}"
 
 
 def reprendre(role, rep):
@@ -729,8 +749,8 @@ def reprendre(role, rep):
     commande = f"{CLAUDE} --resume {rep['sid']}; exec bash"
     dire(f"{role} : reprise sur {rep['machine']}…")
     if rep["machine"] == TERMINAL:
-        creer(nom_tmux(role), rep["cwd"], "bash -lic " + shlex.quote(commande), rep["sid"])
-    elif subprocess.run(["bash", "-c", f"sid={rep['sid']}\n{TENUE}tenue"], capture_output=True, **DETACHE).returncode == 0:
+        creer(nom_tmux(role), rep["cwd"], "bash -lic " + shlex.quote(commande), garde(role, rep["sid"]))
+    elif subprocess.run(["bash", "-c", garde(role, rep["sid"]) + "tenue"], capture_output=True, **DETACHE).returncode == 0:
         dire(f"{role} : déjà ouverte sur ce poste, dans une autre fenêtre")
     else:
         # Sur ce poste, sans tmux : l'onglet du centre tient la session lui-même. Son mod la publie ensuite
@@ -739,7 +759,6 @@ def reprendre(role, rep):
 
 
 CLAUDE = reglages.lire("commandes.claude")
-SESSIONS = reglages.lire("commandes.sessions")  # du mod, sur chaque machine
 
 
 def arreter(role, s):
