@@ -27,7 +27,7 @@ GESTES = [
     ]),
     ("Ranger", [
         ("Ctrl+Maj+M", "masquer la session, ou la démasquer"),
-        ("Ctrl+Maj+↑  ↓", "monter, descendre le rôle dans son projet"),
+        ("Ctrl+Maj+↑  ↓", "monter, descendre le rôle, ou le projet choisi"),
         ("Ctrl+Maj+Z", "plier ou déplier les projets suivis"),
         ("Ctrl+Maj+A", "plier ou déplier tous les projets"),
     ]),

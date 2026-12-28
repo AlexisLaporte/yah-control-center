@@ -50,8 +50,9 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 
 Une fenêtre suit tous les projets, ou seulement ceux que tu choisis ; la ligne sous le titre le dit. Clic droit sur un
 projet : « Ne suivre que lui », « Suivre aussi », « Ne plus suivre », « Suivre tous les projets ». Un projet suivi est
-en haut, avec ses alertes, et en gras tant qu'une de ses sessions t'attend ; les autres sont dessous, repliés, grisés,
-sans alerte. Un clic simple sur un projet le plie ou le déplie, sans changer ce que la fenêtre suit.
+en haut, avec ses alertes, et en gras tant qu'une de ses sessions t'attend ; les autres sont masqués derrière
+« + n autres projets », qu'un clic montre, repliés, grisés, sans alerte. Les projets suivis sont dans l'ordre où tu les as
+choisis ; Ctrl+Maj+↑ et Ctrl+Maj+↓ sur un projet le déplacent, dans cette fenêtre seulement. Un clic simple sur un projet le plie ou le déplie, sans changer ce que la fenêtre suit.
 
 « Clore le projet », au même menu, coupe toutes ses sessions ouvertes après confirmation. Chacune garde sa conversation,
 à reprendre d'un clic ; celles qui travaillent ou posent une question restent ouvertes, et la liste les nomme.
@@ -69,7 +70,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 | Ctrl+Maj+X | fermer la vue ; la session continue |
 | Ctrl+Maj+Q | couper la session affichée, à reprendre plus tard ; elle refuse si elle travaille ou te pose une question |
 | Ctrl+Maj+M | masquer la session affichée et passer à la suivante, ou la démasquer |
-| Ctrl+Maj+↑, Ctrl+Maj+↓ | monter ou descendre le rôle dans son projet |
+| Ctrl+Maj+↑, Ctrl+Maj+↓ | monter ou descendre le rôle dans son projet, ou le projet choisi dans la fenêtre |
 | Ctrl+Maj+Z | plier les projets suivis ; s'ils le sont tous, les déplier |
 | Ctrl+Maj+A | la même chose, pour tous les projets |
 | F3, ou un clic en haut de la liste | le filtre : ouvertes, t'attendent, au travail, fermées |

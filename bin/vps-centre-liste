@@ -1015,9 +1015,35 @@ def dossier(g, machine=TERMINAL):
     return None
 
 
+def groupes_ranges():
+    """Les groupes de yah dans l'ordre de cette fenêtre : ceux qu'elle suit ou que la personne a rangés, dans son ordre,
+    puis les autres, dans celui de yah."""
+    with verrou:
+        groupes = list(equipe["groupes"])
+    rang = {p: i for i, p in enumerate(vue["projets"])}
+    return sorted(groupes, key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))  # stable
+
+
+def deplacer_projet(nom, pas):
+    """Monte ou descend un projet parmi ceux que la fenêtre suit ; l'ordre est celui de cette fenêtre."""
+    if nom == SANS_ROLE or not suit(nom):
+        dire(f"{nom} : toujours en bas" if nom == SANS_ROLE else f"{nom} : pas suivi ici (clic droit, « Suivre aussi »)")
+        return
+    noms = [n for g in groupes_ranges() if suit(n := NOMS.get(g["group"], g["group"]))]
+    i, j = noms.index(nom), noms.index(nom) + pas
+    if not 0 <= j < len(noms):
+        return
+    noms[i], noms[j] = noms[j], noms[i]
+    vue["projets"] = noms + [p for p in vue["projets"] if p not in noms]
+    garder_choix()
+
+
 def deplacer(action, pas):
     """Monte (pas -1) ou descend (pas 1) le rôle de la ligne parmi ceux de son projet ou de son équipe,
     ouverts ou fermés selon le sien : une écriture dans yah, le rôle rangé derrière son nouveau prédécesseur."""
+    if action and action[0] == "groupe":
+        deplacer_projet(action[1], pas)
+        return
     if not action or action[0] not in ("session", "reprendre", "rien"):
         return
     role = action[1]
@@ -1223,7 +1249,8 @@ def suivre_seul(nom):
 
 
 def suivre_tout():
-    vue.update(tout=True, projets=[])
+    """La fenêtre suit tous les projets ; ceux qu'elle suivait déjà restent en haut."""
+    vue.update(tout=True)
     replie.clear()
     garder_choix()
 
@@ -1245,7 +1272,7 @@ def projet_de(action):
 
 def nouvelle_ici(action, machine=TERMINAL):
     """Une nouvelle session dans le projet de la ligne, sinon le premier projet de la fenêtre, sinon sans."""
-    nom = projet_de(action) or (vue["projets"][0] if vue["projets"] else None)
+    nom = projet_de(action) or (vue["projets"][0] if vue["projets"] and not vue["tout"] else None)
     with verrou:
         g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == nom), None)
     if g and g["group"] is not None:
@@ -1286,8 +1313,7 @@ def ne_plus_suivre(action):
     n'y est plus compté. Si elle les suivait tous, elle suit encore chacun des autres. Les plis des autres restent."""
     fermer_vues(action)
     if vue["tout"]:
-        with verrou:
-            vue["projets"] = [NOMS.get(g["group"], g["group"]) for g in equipe["groupes"]] + [SANS_ROLE]
+        vue["projets"] = [NOMS.get(g["group"], g["group"]) for g in groupes_ranges()] + [SANS_ROLE]
     vue.update(tout=False, projets=[p for p in vue["projets"] if p != action[1]])
     replie.pop(action[1], None)
     garder_choix()
@@ -1325,6 +1351,7 @@ def agir(action):
 ETATS = {"working": ("●", 3), "waiting": ("●", 2), "idle": ("●", 5)}
 NOMS = {"_": "rôles transverses", None: "sans projet"}
 SANS_ROLE = "sans rôle"  # le groupe des sessions sans rôle, en bas
+AUTRES = "autres projets"  # dans fermes : montrer aussi les projets que la fenêtre ne suit pas
 
 
 class Ligne(typing.NamedTuple):
@@ -1523,11 +1550,8 @@ def a_voir(s):
 def sessions_dans_l_ordre():
     """[(nom, session)] ouvertes, dans l'ordre de la liste (projets en haut d'abord), même repliées."""
     with verrou:
-        groupes = list(equipe["groupes"])
         seules = list(equipe["seules"])
-    rang = {p: i for i, p in enumerate(vue["projets"])}
-    groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))
-    return [(r["role"], x) for g in groupes for r in g["roles"] for x in r["open"]] \
+    return [(r["role"], x) for g in groupes_ranges() for r in g["roles"] for x in r["open"]] \
         + [(x.get("name") or x["sid"][:8], x) for x in seules]
 
 
@@ -1548,11 +1572,8 @@ def etat(x):
 def suivies():
     """[(nom, session, rôle)] des projets que la fenêtre suit, sans les masquées, dans l'ordre de la liste."""
     with verrou:
-        groupes = list(equipe["groupes"])
         seules = list(equipe["seules"])
-    rang = {p: i for i, p in enumerate(vue["projets"])}
-    groupes = [g for g in groupes if suit(NOMS.get(g["group"], g["group"]))]
-    groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))
+    groupes = [g for g in groupes_ranges() if suit(NOMS.get(g["group"], g["group"]))]
     toutes = [(r["role"], x, r) for g in groupes for r in g["roles"] for x in r["open"]]
     if suit(SANS_ROLE):
         toutes += [(x.get("name") or x["sid"][:8], x, None) for x in seules]
@@ -1706,11 +1727,10 @@ def lignes_filtrees():
     if filtre["choix"] == 1:
         return lignes_attendues()
     with verrou:
-        groupes = list(equipe["groupes"])
         seules = list(equipe["seules"])
     au_travail = [t for t in suivies() if etat(t[1]) == "travail"]
     out = []
-    for g in groupes:
+    for g in groupes_ranges():
         nom = NOMS.get(g["group"], g["group"])
         if not suit(nom):
             continue
@@ -1811,18 +1831,20 @@ def lignes_equipe():
     """Ce qui t'attend, puis chaque projet avec ses rôles ouverts, ses rôles fermés repliés derrière « + n fermés »,
     l'équipe d'un sous-manager en retrait sous lui ; puis les sessions sans rôle.
 
-    Les projets que la fenêtre suit viennent d'abord ; les autres ensuite, repliés, dans l'ordre de GET /team,
-    sans le nombre de leurs questions. Un projet replié ne montre rien dessous, pas même ses sessions ouvertes
+    Les projets que la fenêtre suit, dans son ordre ; les autres sont masqués derrière « + n autres projets », puis,
+    montrés, repliés dans l'ordre de GET /team, sans le nombre de leurs questions. Un projet replié ne montre rien dessous, pas même ses sessions ouvertes
     dans cette fenêtre."""
     with verrou:
-        groupes = list(equipe["groupes"])
         seules = list(equipe["seules"])
     en_haut = {x["sid"] for _, x, _ in attendues()}
-    rang = {p: i for i, p in enumerate(vue["projets"])}
-    groupes.sort(key=lambda g: rang.get(NOMS.get(g["group"], g["group"]), len(rang)))  # stable
+    groupes = [(NOMS.get(g["group"], g["group"]), g) for g in groupes_ranges()]
+    noms = [nom for nom, _ in groupes] + ([SANS_ROLE] if seules else [])
+    autres = [nom for nom in noms if not suit(nom)] if any(map(suit, noms)) else []  # rien de suivi : tous se montrent
+    caches = set() if fermes.get(AUTRES) else set(autres)
     out = lignes_attendues()
-    for g in groupes:
-        nom = NOMS.get(g["group"], g["group"])
+    for nom, g in groupes:
+        if nom in caches:
+            continue
         ouverts = [r for r in g["roles"] if r["open"]]
         plie = est_plie(nom, ouverts)
         out.append(ligne_projet(nom, g["roles"], "▸" if plie else "▾"))
@@ -1831,12 +1853,15 @@ def lignes_equipe():
         out += lignes_membres(g["roles"], None, nom, en_haut)
         if g["group"] is not None:
             out.append(Ligne("  + nouvelle session", curses.A_DIM, 0, "", ("nouvelle", nom)))
-    if seules:
+    if seules and SANS_ROLE not in caches:
         plie = est_plie(SANS_ROLE, seules)
         out.append(ligne_sans_role(seules, "▸" if plie else "▾"))
         if not plie:
             out += [ligne for x in sorted(seules, key=masquee)
                     for ligne in lignes_dans_projet(x.get("name") or x["sid"][:8], x, None, en_haut)]
+    if autres:
+        n = f"{len(autres)} autre{'s' if len(autres) > 1 else ''} projet{'s' if len(autres) > 1 else ''}"
+        out.append(Ligne(f"+ {n}" if caches else "− masquer les autres projets", curses.A_DIM, 0, "", ("fermes", AUTRES, None)))
     out.append(Ligne("+ nouvelle session sans projet", curses.A_DIM, 0, "", ("nouvelle", None)))
     return out
 
@@ -1925,6 +1950,9 @@ def choses_du_menu(action):
             choses.append(("Ne suivre que lui", lambda: suivre_seul(action[1])))
         if suit(action[1]):
             choses.append(("Ne plus suivre", lambda: ne_plus_suivre(action)))
+            if action[1] != SANS_ROLE:
+                choses += [("Monter le projet (Ctrl+Maj+↑)", lambda: deplacer_projet(action[1], -1)),
+                           ("Descendre le projet (Ctrl+Maj+↓)", lambda: deplacer_projet(action[1], 1))]
         elif vues_du_projet(action):
             choses.append(("Fermer ses vues ici", lambda: fermer_vues(action)))
         if not vue["tout"]:
@@ -2336,7 +2364,7 @@ def main(scr):
             # Ctrl+Tab / Ctrl+Maj+Tab.
             suivante_a_voir(1 if k == 11 else -1)
         elif k in (16, 14) and lignes:
-            # Ctrl+Maj+↑ / Ctrl+Maj+↓ : le rôle de la ligne monte ou descend dans son projet, ordre gardé dans yah.
+            # Ctrl+Maj+↑ / Ctrl+Maj+↓ : le rôle de la ligne monte ou descend dans son projet, ordre gardé dans yah ; un projet, dans cette fenêtre.
             deplacer(lignes[choix][4], -1 if k == 16 else 1)
         elif k in (1, 2) and lignes:
             # Ctrl+Maj+A : tous les projets ; Ctrl+Maj+Z : ceux que la fenêtre suit.
