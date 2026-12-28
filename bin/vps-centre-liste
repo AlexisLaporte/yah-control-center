@@ -52,6 +52,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import reglages
 
@@ -687,6 +688,27 @@ def arreter(role, s):
         dire(f"{role} : coupée sur {s['machine']}")
     relire()
     return sortie is not None
+
+
+def clore_projet(nom, ouvertes):
+    """Coupe toutes les sessions ouvertes du projet, quatre à la fois, puis dit celles qui restent : une session qui
+    travaille ou pose une question refuse d'être coupée. Les autres restent à reprendre."""
+    def couper(role_et_session):
+        try:
+            return arreter(*role_et_session)
+        except subprocess.TimeoutExpired:
+            return False  # pas de réponse à temps : elle est dite restée, yah montrera son état
+    with ThreadPoolExecutor(4) as quatre:
+        coupees = list(quatre.map(couper, ouvertes))
+    restent = [role for (role, _), coupee in zip(ouvertes, coupees, strict=True) if not coupee]
+    n = len(ouvertes) - len(restent)
+    dire(f"{nom} : {n} coupée{'s' if n > 1 else ''}" + (f" ; restent : {', '.join(restent)}" if restent else ""))
+
+
+def confirmer_cloture(nom, ouvertes):
+    n = len(ouvertes)
+    sous_menu([(f"Couper {f'ses {n} sessions' if n > 1 else 'sa session'} : oui", lambda: threading.Thread(
+        target=clore_projet, args=(nom, ouvertes), daemon=True).start()), ("Annuler", lambda: None)], 1)
 
 
 HELPER = reglages.lire("commandes.relancer")  # claude-helper, même chemin sur chaque machine ; None : pas de « Redémarrer »
@@ -1696,6 +1718,10 @@ def choses_du_menu(action):
             choses.append(("Reprendre une fenêtre fermée…", proposer_fenetres))
             choses.append(("Rouvrir un rôle archivé…", lambda: rouvrir_archive(action)))
         ouvertes = [x for r in (g or {}).get("roles", []) for x in r.get("open", [])]
+        if ouvertes:
+            a_couper = [(r["role"], x) for r in g["roles"] for x in r["open"]]
+            choses.append((f"Clore le projet ({len(ouvertes)} session{'s' if len(ouvertes) > 1 else ''})…",
+                           lambda: confirmer_cloture(action[1], a_couper)))
         if ouvertes and HELPER:
             choses.append((f"Redémarrer {'ses ' + str(len(ouvertes)) + ' sessions' if len(ouvertes) > 1 else 'sa session'}", lambda: threading.Thread(
                 target=redemarrer, args=(ouvertes,), daemon=True).start()))
