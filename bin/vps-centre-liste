@@ -61,6 +61,8 @@ import reglages
 ID = sys.argv[1]
 if not re.fullmatch(r"[0-9]+", ID):
     sys.exit("vps-centre-liste : identifiant invalide")
+SOURCE = os.path.realpath(__file__)
+NAISSANCE = os.stat(SOURCE).st_mtime  # la version qui tourne : PARTAGE n'est repris que d'elle (recharger_si_change)
 LISTE = os.environ.get("KITTY_WINDOW_ID") or sys.exit("vps-centre-liste : hors de kitty")  # sa fenêtre kitty
 # Le dossier d'exécution de l'utilisateur (0700) : les fichiers partagés entre les listes et la
 # connexion ssh maîtresse n'ont rien à faire dans /tmp, où d'autres comptes écrivent.
@@ -305,7 +307,7 @@ def relire(neuve=True):
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired, urllib.error.URLError) as e:
         with verrou:
             vu = dict(equipe, erreur="yah : " + str(e)[:40])
-    ecrire(PARTAGE, vu)
+    ecrire(PARTAGE, dict(vu, version=NAISSANCE))
     if "affichee" in vu and vu["affichee"] is None:
         # La session affichée s'est fermée : l'accueil revient à droite de la liste.
         afficher("accueil", ACCUEIL)
@@ -330,6 +332,9 @@ def lire_yah():
             if date != vu:
                 with open(PARTAGE) as f:
                     d = json.load(f)
+                if d.get("version") != NAISSANCE:  # écrit par la version d'avant, sous une autre forme : relu de yah
+                    relire(neuve=False)
+                    continue
                 with verrou:
                     equipe.update(d, anciens=anciens_noms(d["groupes"]))
                 vu = date
@@ -2018,24 +2023,22 @@ def dessiner(scr, lignes, choix, haut):
     return zones, choix, haut
 
 
-SOURCE = os.path.realpath(__file__)
-NAISSANCE = os.stat(SOURCE).st_mtime
+vue_du_fichier = {"date": NAISSANCE}  # la dernière date vue de SOURCE
 
 
 def recharger_si_change(scr):
     """Le fichier de la liste a changé : elle se relance d'elle-même sur la nouvelle version, si elle se
     compile (pour itérer vite ; le choix, les plis et la vue sont dans CHOIX, gardés)."""
-    global NAISSANCE
     try:
         date = os.stat(SOURCE).st_mtime
     except OSError:
         return
-    if date == NAISSANCE or time.time() - date < 0.5:  # attendre la fin de l'écriture
+    if date == vue_du_fichier["date"] or time.time() - date < 0.5:  # attendre la fin de l'écriture
         return
     try:
         compile(open(SOURCE).read(), SOURCE, "exec")
     except SyntaxError as e:
-        NAISSANCE = date
+        vue_du_fichier["date"] = date
         dire(f"nouvelle version illisible (ligne {e.lineno}) : je garde celle-ci")
         return
     curses.endwin()
@@ -2269,12 +2272,16 @@ if __name__ == "__main__":
     try:
         curses.wrapper(main)
     except Exception:
-        # Le plantage est écrit au journal, puis la liste repart (la fenêtre et ses sessions restent) ;
-        # deux plantages coup sur coup : elle s'arrête, l'erreur à l'écran.
+        # Le plantage est écrit au journal, puis la liste repart (la fenêtre et ses sessions restent). Plantée dès son
+        # départ, elle garde l'erreur à l'écran et réessaie dans une minute, ou dès que le programme change : arrêtée,
+        # rien ne la rouvrirait.
         import traceback
         os.makedirs(ETAT, exist_ok=True)
         with open(JOURNAL, "a") as f:
             f.write(f"--- {time.strftime('%d/%m %H:%M:%S')} liste {ID}\n{traceback.format_exc()}")
         if time.time() - debut < 10:
-            raise
+            traceback.print_exc()
+            print(f"\nLa liste a planté. Nouvel essai dans une minute, ou dès que le programme change. Journal : {JOURNAL}")
+            while time.time() - debut < 60 and os.path.exists(SOURCE) and os.stat(SOURCE).st_mtime == NAISSANCE:
+                time.sleep(1)
         os.execve(sys.executable, [sys.executable, SOURCE] + sys.argv[1:], dict(os.environ, VPS_CENTRE_PLANTAGE="1"))
