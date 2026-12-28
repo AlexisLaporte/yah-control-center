@@ -98,7 +98,7 @@ reprise = {"affichee": None, "session": None, "date": 0.0}
 # ---- yah -------------------------------------------------------------------------------------
 
 def ecrire(chemin, donnees):
-    tmp = f"{chemin}.{os.getpid()}"
+    tmp = f"{chemin}.{os.getpid()}.{threading.get_ident()}"
     with open(tmp, "w") as f:
         json.dump(donnees, f)
     os.replace(tmp, chemin)
