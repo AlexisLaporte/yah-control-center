@@ -914,6 +914,27 @@ def changer_role(role, changer, fait):
     relire()
 
 
+def ecrire_couleur(groupe, couleur):
+    """La couleur du nom d'un projet, gardée dans yah (PUT /projects/{groupe}/color) : la même dans toutes les fenêtres,
+    dans Claude Code et sur le site. None la retire. Tourne à part."""
+    req = requete(f"/projects/{urllib.parse.quote(groupe, safe='')}/color", method="PUT", data=json.dumps({"color": couleur}).encode(),
+                  headers={"Content-Type": "application/json", "Yah-Surface": "centre"})
+    try:
+        with YAH.open(req, timeout=15):
+            pass
+    except (OSError, ValueError) as e:  # HTTPError compris
+        dire(f"{groupe} : couleur inchangée, yah : {e}"[:120])
+        return
+    relire()
+
+
+def choisir_couleur(groupe, actuelle):
+    noms = [None, *COULEURS]
+    sous_menu([(f"{'✓' if c == actuelle else ' '} {c or 'sans couleur'}", lambda c=c: threading.Thread(
+                  target=ecrire_couleur, args=(groupe, c), daemon=True).start(), paire_du_projet(c)) for c in noms]
+              + [("Annuler", lambda: None)], noms.index(actuelle) if actuelle in noms else 0)
+
+
 def archiver_role(role):
     """Archive le rôle (statut « archivé » de yah) : il sort de l'annuaire et de la liste sur toutes les
     machines, se retrouve par « Rouvrir un rôle archivé » dans le menu de son projet. yah refuse (409) un
@@ -1352,6 +1373,9 @@ def agir(action):
 # Signes et couleurs du lexique de yah (README de yah, section « Lexique ») : paires curses
 # 2 safran, 3 bleu, 4 vert, 5 gris, 6 rouge, posées dans main().
 ETATS = {"working": ("●", 3), "waiting": ("●", 2), "idle": ("●", 5)}
+# Les couleurs du nom d'un projet, au choix de la personne : aucune n'est une couleur d'état. Leurs paires suivent.
+COULEURS = {"turquoise": 43, "violet": 141, "rose": 211, "sable": 180, "olive": 185}
+PAIRE_PROJET = 10  # la paire de la première
 NOMS = {"_": "rôles transverses", None: "sans projet"}
 SANS_ROLE = "sans rôle"  # le groupe des sessions sans rôle, en bas
 AUTRES = "autres projets"  # dans fermes : montrer aussi les projets que la fenêtre ne suit pas
@@ -1730,7 +1754,7 @@ def lignes_filtrees():
         dessous = [ligne_fermee(r, a_plat=True) for r in g["roles"] if not r["open"]] if filtre["choix"] == 3 else \
             [ligne for t in au_travail if t[2] and t[0] in roles for ligne in lignes_session(*t, a_plat=True)]
         if dessous:
-            out += [ligne_projet(nom, g["roles"], ""), *dessous]
+            out += [ligne_projet(nom, g["roles"], "", g.get("color")), *dessous]
     libres = [ligne for t in au_travail if not t[2] for ligne in lignes_session(*t)] if filtre["choix"] == 2 else []
     return out + ([ligne_sans_role(seules, ""), *libres] if libres else [])
 
@@ -1743,14 +1767,19 @@ def style_projet(nom, sessions):
     return curses.A_BOLD if any(etat(x) in ("attend", "non lu") and not masquee(x) for x in sessions) else curses.A_NORMAL
 
 
-def ligne_projet(nom, roles, signe):
-    """Le titre d'un projet ; signe : ▸ replié, ▾ déplié, vide sous un filtre."""
+def paire_du_projet(couleur):
+    """0, la couleur du texte : pas de couleur choisie, une que cette version ne connaît pas, ou un terminal à 8 couleurs."""
+    return PAIRE_PROJET + list(COULEURS).index(couleur) if couleur in COULEURS and curses.COLORS >= 256 else 0
+
+
+def ligne_projet(nom, roles, signe, couleur=None):
+    """Le titre d'un projet, dans sa couleur ; signe : ▸ replié, ▾ déplié, vide sous un filtre."""
     ouverts = [r for r in roles if r["open"]]
     comptes = ()
     if signe == "▸" and suit(nom):  # déplié, ses rôles le disent
         fermes_ = {k: sum(r["attend"][k] for r in roles if not r["open"]) for k in ("open", "blocking")}
         comptes = compte_attente(x for r in ouverts for x in r["open"]) + pour_toi(fermes_) + a_faire(sum(r["urgent"]["count"] for r in roles))
-    return Ligne(f"{signe} {nom}".strip(), style_projet(nom, [x for r in ouverts for x in r["open"]]), 0, "",
+    return Ligne(f"{signe} {nom}".strip(), style_projet(nom, [x for r in ouverts for x in r["open"]]), paire_du_projet(couleur), "",
                  ("groupe", nom, bool(ouverts), [tmux_vps(x) for r in ouverts for x in r["open"]]), comptes,
                  f"{len(ouverts)} sur {len(roles)}")
 
@@ -1840,7 +1869,7 @@ def lignes_equipe():
             continue
         ouverts = [r for r in g["roles"] if r["open"]]
         plie = est_plie(nom, ouverts)
-        out.append(ligne_projet(nom, g["roles"], "▸" if plie else "▾"))
+        out.append(ligne_projet(nom, g["roles"], "▸" if plie else "▾", g.get("color")))
         if plie:  # replié : rien dessous, même ses sessions ouvertes ici
             continue
         out += lignes_membres(g["roles"], None, nom)
@@ -1956,6 +1985,8 @@ def choses_du_menu(action):
             choses.append((libelle_plis(suivis=True), lambda: plier_tout(action, suivis=True)))
         with verrou:
             g = next((g for g in equipe["groupes"] if NOMS.get(g["group"], g["group"]) == action[1]), None)
+        if g and g["group"] not in (None, "_"):
+            choses.append(("Couleur du nom ▸", lambda: choisir_couleur(g["group"], g.get("color"))))
         if g and g["group"] is not None:
             choses.append(("Nouvelle session dans le projet", lambda: nouvelle_ici(action)))
             choses.append(("Reprendre une fenêtre fermée…", proposer_fenetres))
@@ -2049,9 +2080,10 @@ def dessiner_menu(scr, h, w):
     x = 1
     scr.addnstr(haut, x, "┌" + "─" * (large - 2) + "┐", large, curses.A_BOLD)
     menu["zones"] = []
-    for k, (libelle, _) in enumerate(choses):
+    for k, (libelle, _, *paire) in enumerate(choses):  # paire : le libellé dans cette couleur
         a = curses.A_REVERSE if k == menu["choix"] else 0
-        scr.addnstr(haut + 1 + k, x, "│" + f" {libelle}".ljust(large - 2)[:large - 2] + "│", large, a)
+        scr.addnstr(haut + 1 + k, x, "│" + " " * (large - 2) + "│", large, a)
+        scr.addnstr(haut + 1 + k, x + 2, libelle, large - 3, a | curses.color_pair(*paire or (0,)))
         menu["zones"].append(haut + 1 + k)
     scr.addnstr(haut + 1 + len(choses), x, "└" + "─" * (large - 2) + "┘", large, curses.A_BOLD)
 
@@ -2104,7 +2136,7 @@ def dessiner_ligne(scr, y, w, ligne, est_choisie):
         return
     place = max(1, bord - x - sum(len(n) + 2 for n, _ in ligne.comptes))
     texte = ligne.texte if len(ligne.texte) <= place else ligne.texte[:place - 1] + "…"
-    scr.addnstr(y, x, texte, place, a | (curses.color_pair(ligne.couleur) if ligne.icone is None else 0))
+    scr.addnstr(y, x, texte, place, a | (curses.color_pair(ligne.couleur) if not ligne.icone else 0))
     x += len(texte) + 2
     for n, paire in ligne.comptes:
         if x + len(n) <= bord:
@@ -2223,6 +2255,8 @@ def main(scr):
     else:
         couleurs = {2: curses.COLOR_YELLOW, 3: curses.COLOR_BLUE, 4: curses.COLOR_GREEN, 5: curses.COLOR_WHITE,
                     6: curses.COLOR_RED}
+    if curses.COLORS >= 256:
+        couleurs |= {PAIRE_PROJET + i: c for i, c in enumerate(COULEURS.values())}
     for n, c in couleurs.items():
         curses.init_pair(n, c, -1)
     # Un seul événement par clic : l'appui, sans attendre de le résoudre en « clic ».
