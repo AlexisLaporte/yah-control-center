@@ -1373,8 +1373,9 @@ def agir(action):
 # Signes et couleurs du lexique de yah (README de yah, section « Lexique ») : paires curses
 # 2 safran, 3 bleu, 4 vert, 5 gris, 6 rouge, posées dans main().
 ETATS = {"working": ("●", 3), "waiting": ("●", 2), "idle": ("●", 5)}
-# Les couleurs du nom d'un projet, au choix de la personne : aucune n'est une couleur d'état. Leurs paires suivent.
-COULEURS = {"turquoise": 43, "violet": 141, "rose": 211, "sable": 180, "olive": 185}
+# Les couleurs du nom d'un projet, au choix de la personne, dans d'autres nuances que les états. Leurs paires suivent.
+COULEURS = {"rouge": 203, "orange": 208, "olive": 185, "vert": 114, "turquoise": 43, "bleu": 69, "violet": 141, "rose": 211,
+            "sable": 180}
 PAIRE_PROJET = 10  # la paire de la première
 NOMS = {"_": "rôles transverses", None: "sans projet"}
 SANS_ROLE = "sans rôle"  # le groupe des sessions sans rôle, en bas

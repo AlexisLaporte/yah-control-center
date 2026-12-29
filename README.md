@@ -55,8 +55,8 @@ en haut, avec ses alertes, et en gras tant qu'une de ses sessions t'attend ; les
 « + n autres projets », qu'un clic montre, repliés, grisés, sans alerte. Les projets suivis sont dans l'ordre où tu les as
 choisis ; Ctrl+Maj+↑ et Ctrl+Maj+↓ sur un projet le déplacent, dans cette fenêtre seulement. Un clic simple sur un projet le plie ou le déplie, sans changer ce que la fenêtre suit.
 
-« Couleur du nom ▸ », au même menu, colore le nom du projet : turquoise, violet, rose, sable ou olive, jamais
-une couleur d'état. Le choix est gardé dans yah : toutes les fenêtres le suivent.
+« Couleur du nom ▸ », au même menu, colore le nom du projet : rouge, orange, olive, vert, turquoise, bleu,
+violet, rose ou sable. Le choix est gardé dans yah : toutes les fenêtres le suivent.
 
 « Clore le projet », au même menu, coupe toutes ses sessions ouvertes après confirmation. Chacune garde sa conversation,
 à reprendre d'un clic ; celles qui travaillent ou posent une question restent ouvertes, et la liste les nomme.
