@@ -307,7 +307,7 @@ def relire(neuve=True):
         d = lire_equipe(neuve)
         for role, sous in ((x, sous) for g in d["groups"] for x, sous in zip(g["roles"], sous_managers(g["roles"]))):
             role["sous"] = sous
-            role["leads"], role["helps"] = role.get("leads"), role.get("helps")  # absents d'un yah qui ne connaît pas les équipes
+            role["leads"] = role.get("leads")  # absent d'un yah qui ne connaît pas les équipes
             role["attend"] = attente(role)
             role["urgent"]["count"], role["urgent"]["first"], role["now"]  # absents : la forme a changé, erreur dite ici
             dater(role)
@@ -1641,7 +1641,6 @@ def lignes_session(nom, x, r=None, a_plat=False):
     marque = "▸ " if actuelle else "▹ " if dans_ce_centre(x) else "  "
     # À plat, hors de son équipe : sous qui elle est, à la place de sa machine.
     suffixe = f"  sous {r['sous']}" if a_plat and r and r["sous"] else "" if x["machine"] == TERMINAL else f"  {x['machine']}"
-    suffixe += aussi_dans(r)
     if r and len(r["open"]) > 1:  # le rôle est ouvert deux fois : laquelle est laquelle
         suffixe += f"  {x['sid'][:4]}"
     if r and not r.get("card", True):
@@ -1670,15 +1669,10 @@ def lignes_session(nom, x, r=None, a_plat=False):
     return [tete, *dessous, *filter(None, [r and ligne_demande(r, action)])]
 
 
-def aussi_dans(r):
-    """L'équipe où un rôle intervient en plus de la sienne ; il garde une seule place, sous son chef."""
-    return f"  aussi dans {r['helps']}" if r and r["helps"] else ""
-
-
 def ligne_fermee(r, a_plat=False):
     rep = r["resume"]
     ou = f" sous {r['sous']}" if a_plat and r["sous"] else "" if not rep or rep["machine"] == TERMINAL else f" {rep['machine']}"
-    return Ligne(f"  {r['role']}{'  ↺' if rep else ' ' if ou else ''}{ou}{aussi_dans(r)}", 0 if rep else curses.A_DIM, 5, "○",
+    return Ligne(f"  {r['role']}{'  ↺' if rep else ' ' if ou else ''}{ou}", 0 if rep else curses.A_DIM, 5, "○",
                  ("reprendre", r["role"], rep) if rep else ("rien", r["role"]),
                  pour_toi(r["attend"]) + a_faire(r["urgent"]["count"]), duree(r["since"] / 1000) if r["since"] else "")
 

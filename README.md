@@ -44,7 +44,6 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 - sous un sous-manager, son équipe, par son nom, repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, elle
   montre encore ceux qui t'attendent ou ont une tâche à faire d'abord, et le point bleu dit combien d'autres y
   travaillent ; ailleurs, ses rôles disent « sous … » ;
-- « aussi dans … » : l'équipe où un rôle intervient en plus de la sienne ; il n'a qu'une place, sous son chef ;
 - à droite, depuis quand la session est dans cet état ;
 - en rouge sous une session : sa tâche la plus pressante (★ : ta priorité), et `+N` pour les autres ; au repos, ou sur un
   projet replié, `N à faire`. yah les choisit, le centre n'a pas de règle à lui ;
