@@ -1404,7 +1404,7 @@ def a_faire(n):
 
 def compte_attente(sessions):
     """Combien de ces sessions attendent la personne : dit par un projet replié, qui ne les montre pas."""
-    n = sum(1 for x in sessions if etat(x) in ("attend", "non lu") and not masquee(x))
+    n = sum(1 for x in sessions if etat(x) in ("attend", "non lu"))
     return ((f"● {n}", 2),) if n else ()
 
 
@@ -1602,7 +1602,7 @@ def etat(x):
     return "attend" if x["attend"] else "non lu" if a_voir(x) else "travail" if x["state"] == "working" else "repos"
 
 
-def suivies():
+def suivies(masquees_aussi=False):
     """[(nom, session, rôle)] des projets que la fenêtre suit, sans les masquées, dans l'ordre de la liste."""
     with verrou:
         seules = list(equipe["seules"])
@@ -1610,12 +1610,17 @@ def suivies():
     toutes = [(r["role"], x, r) for g in groupes for r in g["roles"] for x in r["open"]]
     if suit(SANS_ROLE):
         toutes += [(x.get("name") or x["sid"][:8], x, None) for x in seules]
-    return [t for t in toutes if not masquee(t[1])]
+    return [t for t in toutes if masquees_aussi or not masquee(t[1])]
 
 
 def attendues():
     """Celles qui attendent la personne : ses réponses d'abord, puis les non lues. L'ordre de Ctrl+Tab."""
     return [t for e in ("attend", "non lu") for t in suivies() if etat(t[1]) == e]
+
+
+def a_montrer():
+    """Ce que montre le filtre « T'attendent » : l'ordre de Ctrl+Tab, puis les masquées qui attendent aussi."""
+    return attendues() + [t for t in suivies(masquees_aussi=True) if masquee(t[1]) and etat(t[1]) in ("attend", "non lu")]
 
 
 saut = {"sid": None, "rang": 0}  # la dernière session où Ctrl+Tab a mené, et son rang
@@ -1677,6 +1682,8 @@ def lignes_session(nom, x, r=None, a_plat=False):
                  a_faire(r["urgent"]["count"]) if r and seule and not cachee else (),
                  duree(x["depuis"] / 1000) if x["depuis"] else "")
     if seule:
+        if cachee and e in ("attend", "non lu"):  # masquée, mais elle attend : dit en clair, hors du grisé
+            tete = tete._replace(comptes=(("t'attend" if e == "attend" else "non lu", 2),))
         return [tete]
     if e == "attend":
         n, bloque = r["attend"]["open"] if r else 0, bool(r and r["attend"]["blocking"])
@@ -1742,7 +1749,7 @@ def lignes_a_afficher():
 def lignes_filtrees():
     """Les projets suivis, sans plis, avec leurs seules sessions au travail ou leurs seuls rôles fermés."""
     if filtre["choix"] == 1:
-        return [ligne for t in attendues() for ligne in lignes_session(*t, a_plat=True)]
+        return [ligne for t in a_montrer() for ligne in lignes_session(*t, a_plat=True)]
     with verrou:
         seules = list(equipe["seules"])
     au_travail = [t for t in suivies() if etat(t[1]) == "travail"]
@@ -1761,11 +1768,11 @@ def lignes_filtrees():
 
 
 def style_projet(nom, sessions):
-    """Grisé : la fenêtre ne le suit pas. Suivi : en gras tant qu'une de ses sessions non masquées t'attend, normal
-    une fois tout lu."""
+    """Grisé : la fenêtre ne le suit pas. Suivi : en gras tant qu'une de ses sessions t'attend, masquée ou non,
+    normal une fois tout lu."""
     if not suit(nom):
         return curses.A_DIM
-    return curses.A_BOLD if any(etat(x) in ("attend", "non lu") and not masquee(x) for x in sessions) else curses.A_NORMAL
+    return curses.A_BOLD if any(etat(x) in ("attend", "non lu") for x in sessions) else curses.A_NORMAL
 
 
 def paire_du_projet(couleur):
@@ -1839,7 +1846,7 @@ def lignes_son_equipe(role, membres, roles, projet):
         dessous = lignes_membres(roles, role, projet)
     else:
         def ressort(r, x):
-            return est_affichee(x) or not masquee(x) and (etat(x) in ("attend", "non lu") or r["urgent"]["count"] > 0)
+            return est_affichee(x) or etat(x) in ("attend", "non lu") or not masquee(x) and r["urgent"]["count"] > 0
         dessous = [ligne for r in membres for x in r["open"] if ressort(r, x) for ligne in lignes_session(r["role"], x, r)] \
             + [ligne_fermee(r) for r in membres if not r["open"] and (r["attend"]["open"] or r["urgent"]["count"])]
         travail = sum(1 for r in membres for x in r["open"] if etat(x) == "travail" and not masquee(x) and not ressort(r, x))
@@ -2103,7 +2110,7 @@ def ce_qui_est_suivi():
 
 def dessiner_filtres(scr, w):
     """Les filtres, sur deux lignes, avec le nombre de sessions qui t'attendent et de celles au travail."""
-    combien = {1: len(attendues()), 2: sum(1 for t in suivies() if etat(t[1]) == "travail")}
+    combien = {1: len(a_montrer()), 2: sum(1 for t in suivies() if etat(t[1]) == "travail")}
     filtre["zones"] = []
     for y, rangs in ((2, (0, 1)), (3, (2, 3))):
         x = 0
