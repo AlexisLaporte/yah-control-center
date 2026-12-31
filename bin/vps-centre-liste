@@ -283,7 +283,7 @@ def date_de(chemin):
 
 def demandes_attendues():
     """{rôle: sujets des demandes qui attendent la personne}, les bloquantes d'abord puis les plus anciennes. La règle de
-    yah, qui les compte chez leur auteur (waitsPerson) : ouverte, portée par la personne, sans jour à elle, et qui
+    yah (waitsPerson), qui les compte chez l'autre porteur (partner) quand c'est un rôle, sinon chez leur auteur : ouverte, portée par la personne, sans jour à elle, et qui
     n'attend pas une autre étape. Lue dans GET /threads : /team n'en donne que le nombre.
     Tout relire pèse près d'un mégaoctet : on garde les demandes attendues (ATTENDUES) et on ne lit que ce qui a
     changé depuis ; en entier de loin en loin, un jour qui arrive ne changeant rien au fil. Sous le verrou de l'équipe."""
@@ -306,7 +306,8 @@ def demandes_attendues():
             raise
         for t in page["threads"]:
             if t["status"] == "ouverte" and t["assignee"] == "personne" and not t["reminders"] and t["startsAfter"] is None:
-                demandes[str(t["id"])] = [t["author"], t["blocking"], t["id"], t["subject"]]
+                qui = t["partner"] if t["partner"] not in (None, "personne") else t["author"]
+                demandes[str(t["id"])] = [qui, t["blocking"], t["id"], t["subject"]]
             else:
                 demandes.pop(str(t["id"]), None)
         seq = page["seq"]
@@ -315,8 +316,8 @@ def demandes_attendues():
         apres = max(t["seq"] for t in page["threads"])
     ecrire(ATTENDUES, dict(gardees, seq=seq))
     sujets = {}
-    for auteur, _, _, sujet in sorted(demandes.values(), key=lambda d: (not d[1], d[2])):
-        sujets.setdefault(auteur, []).append(sujet)
+    for qui, _, _, sujet in sorted(demandes.values(), key=lambda d: (not d[1], d[2])):
+        sujets.setdefault(qui, []).append(sujet)
     return sujets
 
 
