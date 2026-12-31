@@ -70,6 +70,8 @@ RUN = os.environ.get("XDG_RUNTIME_DIR") or sys.exit("vps-centre-liste : XDG_RUNT
 PARTAGE = os.path.join(RUN, f"vps-centre-{ID}.team.json")  # l'équipe et les onglets de cette fenêtre
 EQUIPE = os.path.join(RUN, "vps-centre-equipe.json")  # la dernière lecture de yah, commune à toutes les fenêtres du poste
 PERIODE = 3  # secondes entre deux lectures de yah
+ATTENDUES = os.path.join(RUN, "vps-centre-attendues.json")  # les demandes qui attendent la personne, commun aussi
+ENTIER = 600  # secondes entre deux relectures entières des demandes
 CHOIX = os.path.join(RUN, f"vps-centre-{ID}.choix.json")  # ligne choisie, groupes repliés
 
 ETAT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "vps-centre")
@@ -282,26 +284,39 @@ def date_de(chemin):
 def demandes_attendues():
     """{rôle: sujets des demandes qui attendent la personne}, les bloquantes d'abord puis les plus anciennes. La règle de
     yah, qui les compte chez leur auteur (waitsPerson) : ouverte, portée par la personne, sans jour à elle, et qui
-    n'attend pas une autre étape. Lue dans GET /threads : /team n'en donne que le nombre."""
-    vus, apres = {}, 0
+    n'attend pas une autre étape. Lue dans GET /threads : /team n'en donne que le nombre.
+    Tout relire pèse près d'un mégaoctet : on garde les demandes attendues (ATTENDUES) et on ne lit que ce qui a
+    changé depuis ; en entier de loin en loin, un jour qui arrive ne changeant rien au fil. Sous le verrou de l'équipe."""
+    try:
+        with open(ATTENDUES) as f:
+            gardees = json.load(f)
+    except (FileNotFoundError, ValueError):
+        gardees = {"seq": 0, "entier": 0, "demandes": {}}
+    if time.time() - gardees["entier"] >= ENTIER:
+        gardees = {"seq": 0, "entier": time.time(), "demandes": {}}
+    demandes, depuis, seq, apres = gardees["demandes"], gardees["seq"], gardees["seq"], 0
     while True:
-        chemin = "/threads?since=0&limit=100" + (f"&after={apres}" if apres else "")
+        chemin = f"/threads?since={depuis}&limit=500" + (f"&after={apres}" if apres else "")
         try:
             with YAH.open(requete(chemin), timeout=15) as r:
                 page = json.load(r)
         except urllib.error.HTTPError as e:
-            if e.code == 304:  # rien ne vit
-                return {}
+            if e.code == 304:  # rien de neuf
+                break
             raise
         for t in page["threads"]:
-            vus[t["id"]] = t
+            if t["status"] == "ouverte" and t["assignee"] == "personne" and not t["reminders"] and t["startsAfter"] is None:
+                demandes[str(t["id"])] = [t["author"], t["blocking"], t["id"], t["subject"]]
+            else:
+                demandes.pop(str(t["id"]), None)
+        seq = page["seq"]
         if not (page["more"] and page["threads"]):
             break
         apres = max(t["seq"] for t in page["threads"])
+    ecrire(ATTENDUES, dict(gardees, seq=seq))
     sujets = {}
-    for t in sorted(vus.values(), key=lambda t: (not t["blocking"], t["id"])):
-        if t["status"] == "ouverte" and t["assignee"] == "personne" and not t["reminders"] and t["startsAfter"] is None:
-            sujets.setdefault(t["author"], []).append(t["subject"])
+    for auteur, _, _, sujet in sorted(demandes.values(), key=lambda d: (not d[1], d[2])):
+        sujets.setdefault(auteur, []).append(sujet)
     return sujets
 
 
