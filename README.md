@@ -38,7 +38,7 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 ## Lire la liste
 
 - chaque session reste à sa place, dans son projet : point orange, elle attend ta réponse (une question à l'écran, ou une
-  demande de son rôle) ou n'est pas lue (un tour fini que tu n'as pas encore vu) ; point bleu, au travail, avec sa tâche
+  demande de son rôle, dont le sujet est écrit dessous) ou n'est pas lue (un tour fini que tu n'as pas encore vu) ; point bleu, au travail, avec sa tâche
   en cours ; point gris, au repos, sur une seule ligne. Ctrl+Tab va à la prochaine qui t'attend, F3 ne montre qu'elles ;
 - sur un projet replié, le point orange dit combien de ses sessions t'attendent ;
 - sous un sous-manager, son équipe, par son nom, repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, elle
