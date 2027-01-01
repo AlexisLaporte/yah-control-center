@@ -41,6 +41,8 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
   demande de son rôle, dont le sujet est écrit dessous) ou n'est pas lue (un tour fini que tu n'as pas encore vu) ; point bleu, au travail, avec sa tâche
   en cours ; point gris, au repos, sur une seule ligne. Ctrl+Tab va à la prochaine qui t'attend, F3 ne montre qu'elles ;
 - sur un projet replié, le point orange dit combien de ses sessions t'attendent ;
+- sous les filtres, l'état du direct (yah-live) de chaque machine : « en direct », ou « coupé » avec la raison (arrêté, pas
+  relié à yah, rien d'autorisé) ;
 - sous un sous-manager, son équipe, par son nom, repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, elle
   montre encore ceux qui t'attendent ou ont une tâche à faire d'abord, et le point bleu dit combien d'autres y
   travaillent ; ailleurs, ses rôles disent « sous … » ;

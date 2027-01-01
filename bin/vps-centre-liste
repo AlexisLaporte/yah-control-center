@@ -2178,6 +2178,23 @@ def ce_qui_est_suivi():
     return "suit : " + ", ".join(vue["projets"]) if vue["projets"] else "ne suit aucun projet (clic droit)"
 
 
+def lignes_direct(machines):
+    """L'état du direct, sous les filtres : les machines qui l'ont, en une ligne ; chacune de celles où il est coupé, avec
+    la raison. Une machine qui n'en dit rien (mod plus ancien), ou muette, n'est pas nommée. [(texte, est_coupé)]."""
+    allume, coupes = [], []
+    for m in machines:
+        etat = m.get("live")
+        if not etat or m.get("stale"):
+            continue
+        raison = "arrêté" if not etat["active"] else "pas relié à yah" if not etat["linked"] else \
+            "rien d'autorisé" if not etat["allowed"] else None
+        if raison:
+            coupes.append((f"direct coupé {m['machine']} : {raison}", True))
+        else:
+            allume.append(m["machine"])
+    return ([(f"en direct : {', '.join(allume)}", False)] if allume else []) + coupes
+
+
 def dessiner_filtres(scr, w):
     """Les filtres, sur deux lignes, avec le nombre de sessions qui t'attendent et de celles au travail."""
     combien = {1: len(a_montrer()), 2: sum(1 for t in suivies() if etat(t[1]) == "travail")}
@@ -2257,7 +2274,11 @@ def dessiner(scr, lignes, choix, haut):
         suivi = ce_qui_est_suivi()
         scr.addnstr(1, 1, suivi if len(suivi) <= w - 2 else suivi[:max(0, w - 3)] + "…", w - 2, curses.A_DIM)
         dessiner_filtres(scr, w)
-    debut = 2 if cherche["actif"] else 5
+    direct = [] if cherche["actif"] or erreur else lignes_direct(machines)
+    for i, (texte, coupe) in enumerate(direct):
+        scr.addnstr(4 + i, 1, texte, w - 2, curses.color_pair(2) if coupe else curses.A_DIM)
+    # La liste commence sous la dernière de ces lignes, après un blanc.
+    debut = 2 if cherche["actif"] else 5 + len(direct)
     visibles = h - debut - 1
     choix = max(0, min(choix, len(lignes) - 1))
     fin = choix  # la ligne choisie, avec sa suite
