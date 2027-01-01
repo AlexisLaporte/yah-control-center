@@ -1535,7 +1535,12 @@ def lues():
         date = os.stat(LUES).st_mtime
     if date != lues_lues["date"]:
         with open(LUES) as f:
-            lues_lues.update(date=date, lues=json.load(f))
+            v = json.load(f)
+        if "_depuis" not in v:  # sans lui, toute session jamais vue serait à voir, quel que soit son âge
+            v["_depuis"] = time.time()
+            ecrire(LUES, v)
+            date = os.stat(LUES).st_mtime
+        lues_lues.update(date=date, lues=v)
     return lues_lues["lues"]
 
 
