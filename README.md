@@ -73,7 +73,7 @@ tourne encore. Échap ouvre une fenêtre neuve ; clic droit, « Reprendre une fe
 | Ctrl+Maj+T | nouvelle session dans le projet |
 | Ctrl+Maj+X | fermer la vue ; la session continue |
 | Ctrl+Maj+Q | couper la session affichée, à reprendre plus tard ; elle refuse si elle travaille ou te pose une question |
-| Ctrl+Maj+M | masquer la session affichée et passer à la suivante, ou la démasquer. Masquée, elle est grisée et hors des roulements ; si elle t'attend, sa ligne le dit (« t'attend », « non lu ») et elle reste comptée et montrée |
+| Ctrl+Maj+M | masquer la session affichée et passer à la suivante, ou la démasquer. Masquée, elle est grisée et hors des roulements ; un rôle fermé se masque par son menu : grisé, au bout des fermés, il n'en sort plus pour une tâche à faire ; si elle t'attend, sa ligne le dit (« t'attend », « non lu ») et elle reste comptée et montrée |
 | Ctrl+Maj+↑, Ctrl+Maj+↓ | monter ou descendre le rôle dans son projet, ou le projet choisi dans la fenêtre |
 | Ctrl+Maj+Z | plier les projets suivis ; s'ils le sont tous, les déplier |
 | Ctrl+Maj+A | la même chose, pour tous les projets |

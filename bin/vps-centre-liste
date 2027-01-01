@@ -1760,9 +1760,15 @@ def lignes_session(nom, x, r=None, a_plat=False):
 def ligne_fermee(r, a_plat=False):
     rep = r["resume"]
     ou = f" sous {r['sous']}" if a_plat and r["sous"] else "" if not rep or rep["machine"] == TERMINAL else f" {rep['machine']}"
-    return Ligne(f"  {r['role']}{'  ↺' if rep else ' ' if ou else ''}{ou}", 0 if rep else curses.A_DIM, 5, "○",
+    cachee = masquee(r)
+    return Ligne(f"  {r['role']}{'  ↺' if rep else ' ' if ou else ''}{ou}", 0 if rep and not cachee else curses.A_DIM, 5, "○",
                  ("reprendre", r["role"], rep) if rep else ("rien", r["role"]),
-                 pour_toi(r["attend"]) + a_faire(r["urgent"]["count"]), duree(r["since"] / 1000) if r["since"] else "")
+                 pour_toi(r["attend"]) + (() if cachee else a_faire(r["urgent"]["count"])), duree(r["since"] / 1000) if r["since"] else "")
+
+
+def ressort_fermee(r):
+    """Un rôle fermé qui sort du repli : il attend la personne, ou, s'il n'est pas masqué, il a une tâche à faire d'abord."""
+    return bool(r["attend"]["open"] or r["urgent"]["count"] and not masquee(r))
 
 
 def voisine(lignes, i, pas):
@@ -1881,8 +1887,8 @@ def lignes_membres(roles, chef, projet):
         if equipe_:
             out += lignes_son_equipe(r["role"], equipe_, roles, projet)
     # Un rôle fermé qui attend la personne, ou avec une tâche à faire d'abord, sort du repli : c'est ce qui s'oublierait.
-    out += [ligne_fermee(r) for r in reste if r["urgent"]["count"] or r["attend"]["open"]]
-    reste = [r for r in reste if not (r["urgent"]["count"] or r["attend"]["open"])]
+    out += [ligne_fermee(r) for r in reste if ressort_fermee(r)]
+    reste = sorted((r for r in reste if not ressort_fermee(r)), key=masquee)  # les masqués au bout
     quoi = f"fermés {chef}" if chef else projet
     if reste and fermes.get(quoi):
         out += [ligne_fermee(r) for r in reste]
@@ -1904,7 +1910,7 @@ def lignes_son_equipe(role, membres, roles, projet):
         def ressort(r, x):
             return est_affichee(x) or etat(x) in ("attend", "non lu") or not masquee(x) and r["urgent"]["count"] > 0
         dessous = [ligne for r in membres for x in r["open"] if ressort(r, x) for ligne in lignes_session(r["role"], x, r)] \
-            + [ligne_fermee(r) for r in membres if not r["open"] and (r["attend"]["open"] or r["urgent"]["count"])]
+            + [ligne_fermee(r) for r in membres if not r["open"] and ressort_fermee(r)]
         travail = sum(1 for r in membres for x in r["open"] if etat(x) == "travail" and not masquee(x) and not ressort(r, x))
         comptes = ((f"● {travail}", 3),) if travail else ()
     equipe_ = next((r["leads"] for r in roles if r["role"] == role), None)
@@ -1989,6 +1995,13 @@ menu = {"choses": [], "y": 0, "choix": 0, "zones": [], "retour": False}
 # Le menu du clic droit, ou celui de F2, ouvert s'il a des choses ; retour : rendre ensuite le focus à la session.
 
 
+def geste_masque(role):
+    """Masquer ou démasquer un rôle fermé ; c'est le rôle qu'on retient, comme pour une session ouverte."""
+    r = {"role": role}
+    oui = not masquee(r)
+    return ("Masquer" if oui else "Démasquer", lambda: masquer(r, oui))
+
+
 def choses_du_menu(action):
     """[(libellé, geste)] pour la ligne : ce qu'on peut faire de cette session, ce rôle ou ce projet."""
     if not action:
@@ -2026,6 +2039,7 @@ def choses_du_menu(action):
         return [(f"Reprendre sur {action[2]['machine']}", lambda: agir(action)),
                 (f"Nouvelle session sur {autre}", lambda: threading.Thread(
                     target=ouvrir_role, args=(action[1], autre, action[2].get("cwd")), daemon=True).start()),
+                geste_masque(action[1]),
                 *gestes_role(action[1]),
                 ("Archiver le rôle…", lambda: confirmer_archivage(action))]
     if action[0] == "groupe":
@@ -2067,7 +2081,7 @@ def choses_du_menu(action):
     if action[0] == "rien":
         return [(f"Ouvrir sur {m}", lambda m=m: threading.Thread(target=ouvrir_role, args=(action[1], m),
                                                                   daemon=True).start()) for m in (TERMINAL, ICI)] \
-            + gestes_role(action[1]) + [("Archiver le rôle…", lambda: confirmer_archivage(action))]
+            + [geste_masque(action[1])] + gestes_role(action[1]) + [("Archiver le rôle…", lambda: confirmer_archivage(action))]
     if action[0] == "nouvelle":
         return [(f"Ouvrir sur {TERMINAL}", lambda: nouvelle_ici(action, TERMINAL)),
                 (f"Ouvrir sur {ICI}", lambda: nouvelle_ici(action, ICI))]
