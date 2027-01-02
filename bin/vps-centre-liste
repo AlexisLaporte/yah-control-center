@@ -92,8 +92,7 @@ equipe = {"groupes": [], "seules": [], "machines": [], "erreur": "", "onglets": 
           "anciens": {}}  # anciens : rôle renommé -> ses anciens noms
 verrou = threading.Lock()
 replie = {}  # groupe -> True/False, choisi par la personne ; absent : déplié s'il a une session ouverte
-fermes = {}  # True quand la personne a déplié : les rôles fermés d'un projet (son nom), l'équipe d'un sous-manager
-# (« équipe <rôle> ») ou ses rôles fermés (« fermés <rôle> »)
+fermes = {}  # True quand la personne a déplié : les rôles fermés d'un projet (son nom) ou d'un sous-manager (« fermés <rôle> »)
 vue = {"tout": True, "projets": []}  # la fenêtre suit tous les projets, ou seulement ceux de la liste (peut-être aucun)
 choisie = {"cle": "", "vu": 0.0}  # la ligne choisie (sa clé), et la date du fichier CHOIX déjà lu
 message = {"texte": "", "jusqua": 0}
@@ -1235,8 +1234,10 @@ def cle(action):
 
 
 def plier(action):
-    """Replie ou déplie le projet de la ligne (Entrée ou un clic)."""
-    if action and action[0] == "groupe":
+    """Replie ou déplie le projet ou l'équipe de la ligne (Entrée, Espace ou un clic)."""
+    if action and action[0] == "equipe":
+        deplier_equipe(action[1], not action[3])
+    elif action and action[0] == "groupe":
         replie[action[1]] = not est_plie(action[1], action[2])
         garder_choix()
 
@@ -1332,7 +1333,7 @@ def projet_de(action):
         return None
     if action[0] in ("groupe", "nouvelle"):
         return action[1]
-    if action[0] == "fermes":
+    if action[0] in ("fermes", "equipe"):
         return action[2]
     if action[0] in ("session", "reprendre", "rien"):
         with verrou:
@@ -1397,7 +1398,7 @@ def agir(action):
     if action[0] == "fermes":
         fermes[action[1]] = not fermes.get(action[1])
         garder_choix()
-    elif action[0] == "groupe":
+    elif action[0] in ("groupe", "equipe"):
         # Seulement plier ou déplier : regarder un projet ne change pas ce que la fenêtre suit (le menu le fait).
         plier(action)
     elif action[0] == "session":
@@ -1518,6 +1519,28 @@ def masquer(s, oui):
     cles = masquees() | cles_masque(s) if oui else masquees() - cles_masque(s)
     os.makedirs(ETAT, exist_ok=True)
     ecrire(MASQUEES, sorted(cles))
+
+
+EQUIPES = os.path.join(ETAT, "equipes.json")  # commun aux fenêtres : {sous-manager: la personne a déplié son équipe}
+equipes_lues = {"date": None, "choix": {}}
+GRANDE_EQUIPE = 6  # au-delà de ce nombre de rôles, une équipe est repliée au départ
+
+
+def equipes_depliees():
+    """Les choix de la personne, relus seulement quand le fichier change."""
+    try:
+        date = os.stat(EQUIPES).st_mtime
+    except FileNotFoundError:
+        return {}
+    if date != equipes_lues["date"]:
+        with open(EQUIPES) as f:
+            equipes_lues.update(date=date, choix=json.load(f))
+    return equipes_lues["choix"]
+
+
+def deplier_equipe(role, oui):
+    os.makedirs(ETAT, exist_ok=True)
+    ecrire(EQUIPES, {**equipes_depliees(), role: oui})
 
 
 LUES = os.path.join(ETAT, "lues.json")  # commun aux fenêtres : {sid: date où la personne l'a vue pour la dernière fois}
@@ -1903,26 +1926,36 @@ def lignes_membres(roles, chef, projet):
     return out
 
 
+def attend_la_personne(r):
+    """Une demande ou une question de ce rôle est chez la personne, même s'il travaille ou s'il est fermé."""
+    return bool(r["attend"]["open"]) or any(etat(x) == "attend" for x in r["open"])
+
+
 def lignes_son_equipe(role, membres, roles, projet):
-    """L'équipe d'un sous-manager, par son nom, repliée par défaut. Repliée, elle dit combien y travaillent, et garde dessous ce qui ne doit pas
-    se perdre : la session affichée, ce qui attend la personne, et les rôles qui ont une tâche à faire d'abord."""
-    quoi = f"équipe {role}"
-    deplie = bool(fermes.get(quoi))
-    dessous, comptes = [], ()
+    """L'équipe d'un sous-manager, par son nom, sous lui. Au-delà de GRANDE_EQUIPE rôles elle est repliée, sauf choix de la
+    personne. Repliée, elle dit combien y travaillent et combien attendent la personne (le chef compris), sur la ligne du
+    dessous : la liste est étroite. Elle garde dessous ce qui ne doit pas se perdre : la session affichée, ce qui attend la
+    personne ou n'est pas lu, et les rôles qui ont une tâche à faire d'abord."""
+    deplie = equipes_depliees().get(role, len(membres) <= GRANDE_EQUIPE)
+    chef = next(r for r in roles if r["role"] == role)
+    action = ("equipe", role, projet, deplie)
+    nom = f"équipe {chef['leads']}" if chef["leads"] else "son équipe"
+    out = [Ligne(f"  {'▾' if deplie else '▸'} {nom} · {len(membres)} rôle{'s' if len(membres) > 1 else ''}", curses.A_DIM, 0, "", action)]
     if deplie:
         dessous = lignes_membres(roles, role, projet)
     else:
+        travail = sum(any(etat(x) == "travail" for x in r["open"]) for r in membres)
+        attendent = sum(map(attend_la_personne, [chef, *membres]))
+        comptes = (((f"{travail} au travail", 3),) if travail else ()) \
+            + (((f"{attendent} t'attend{'ent' if attendent > 1 else ''}", 2),) if attendent else ())
+        if comptes:  # un cran à gauche : « 12 au travail  3 t'attendent » tient ainsi dans les 34 colonnes de la liste
+            out.append(Ligne("", curses.A_DIM, 0, None, action, comptes[1:], mot=comptes[0], retrait=-1))
+
         def ressort(r, x):
-            return est_affichee(x) or etat(x) in ("attend", "non lu") or not masquee(x) and r["urgent"]["count"] > 0
+            return est_affichee(x) or attend_la_personne(r) or etat(x) == "non lu" or not masquee(x) and r["urgent"]["count"] > 0
         dessous = [ligne for r in membres for x in r["open"] if ressort(r, x) for ligne in lignes_session(r["role"], x, r)] \
             + [ligne_fermee(r) for r in membres if not r["open"] and ressort_fermee(r)]
-        travail = sum(1 for r in membres for x in r["open"] if etat(x) == "travail" and not masquee(x) and not ressort(r, x))
-        comptes = ((f"● {travail}", 3),) if travail else ()
-    equipe_ = next((r["leads"] for r in roles if r["role"] == role), None)
-    nom = f"{f'équipe {equipe_}' if equipe_ else 'son équipe'} · {len(membres)}" + ("" if comptes else " rôles" if len(membres) > 1 else " rôle")
-    titre = Ligne(f"  {'▾' if deplie else '▸'} {nom}", curses.A_DIM, 0, "",
-                  ("fermes", quoi, projet), comptes)
-    return [titre, *(ligne._replace(retrait=ligne.retrait + 2) for ligne in dessous)]
+    return [*out, *(ligne._replace(retrait=ligne.retrait + 2) for ligne in dessous)]
 
 
 def lignes_equipe():

@@ -43,9 +43,10 @@ ouvertes reprennent la nouvelle liste d'elles-mêmes.
 - sur un projet replié, le point orange dit combien de ses sessions t'attendent ;
 - sous les filtres, l'état du direct (yah-live) de chaque machine : « en direct », ou « coupé » avec la raison (arrêté, pas
   relié à yah, rien d'autorisé) ;
-- sous un sous-manager, son équipe, par son nom, repliée : Entrée ou un clic la déplie, ses rôles en retrait ; repliée, elle
-  montre encore ceux qui t'attendent ou ont une tâche à faire d'abord, et le point bleu dit combien d'autres y
-  travaillent ; ailleurs, ses rôles disent « sous … » ;
+- sous un sous-manager, son équipe, par son nom, ses rôles en retrait. Au-delà de 6 rôles elle est repliée au départ ; Entrée,
+  Espace ou un clic la replie ou la déplie, et ton choix est gardé sur ce poste, pour toutes les fenêtres. Repliée, elle dit
+  combien de ses rôles sont au travail et combien t'attendent (le sous-manager compris), et montre encore ceux qui
+  t'attendent, ne sont pas lus ou ont une tâche à faire d'abord ; ailleurs, ses rôles disent « sous … » ;
 - à droite, depuis quand la session est dans cet état ;
 - en rouge sous une session : sa tâche la plus pressante (★ : ta priorité), et `+N` pour les autres ; au repos, ou sur un
   projet replié, `N à faire`. yah les choisit, le centre n'a pas de règle à lui ;
