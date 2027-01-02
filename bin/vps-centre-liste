@@ -1939,7 +1939,7 @@ def lignes_son_equipe(role, membres, roles, projet):
     deplie = equipes_depliees().get(role, len(membres) <= GRANDE_EQUIPE)
     chef = next(r for r in roles if r["role"] == role)
     action = ("equipe", role, projet, deplie)
-    nom = f"équipe {chef['leads']}" if chef["leads"] else "son équipe"
+    nom = chef["leads"] or "son équipe"  # sans « équipe » : la liste est étroite, et le nombre de rôles doit y tenir
     out = [Ligne(f"  {'▾' if deplie else '▸'} {nom} · {len(membres)} rôle{'s' if len(membres) > 1 else ''}", curses.A_DIM, 0, "", action)]
     if deplie:
         dessous = lignes_membres(roles, role, projet)
